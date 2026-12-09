@@ -7,6 +7,7 @@ import {
   createForecastDatesQuery,
   fetchForecastDates,
   fetchMeteogramData,
+  getForecastDatesViewState,
 } from "../src/lib/forecastQueries.js";
 
 function response(body, status = 200) {
@@ -131,4 +132,27 @@ test("identical forecast queries share one in-flight request", async () => {
 
   assert.equal(calls, 1);
   queryClient.clear();
+});
+
+test("maps forecast date query states to the existing frame states", () => {
+  assert.deepEqual(
+    getForecastDatesViewState({ data: undefined, isPending: true, isError: false }),
+    { dates: [], datesStatus: "loading" }
+  );
+  assert.deepEqual(
+    getForecastDatesViewState({ data: undefined, isPending: false, isError: true }),
+    { dates: [], datesStatus: "error" }
+  );
+  assert.deepEqual(
+    getForecastDatesViewState({
+      data: ["2026-12-09 00z"],
+      isPending: false,
+      isError: false,
+    }),
+    { dates: ["2026-12-09 00z"], datesStatus: "ready" }
+  );
+  assert.deepEqual(
+    getForecastDatesViewState({ data: [], isPending: false, isError: false }),
+    { dates: [], datesStatus: "empty" }
+  );
 });

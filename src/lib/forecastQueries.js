@@ -181,3 +181,24 @@ export function createMeteogramQuery(urlCharts, urlCsv, { fetchImpl } = {}) {
   };
 }
 
+export function getForecastDatesViewState({
+  data,
+  isPending = false,
+  isError = false,
+}) {
+  const dates = Array.isArray(data) ? data : [];
+
+  if (isPending) {
+    return { dates, datesStatus: "loading" };
+  }
+
+  if (isError) {
+    return { dates, datesStatus: "error" };
+  }
+
+  return {
+    dates,
+    datesStatus: dates.length > 0 ? "ready" : "empty",
+  };
+}
+

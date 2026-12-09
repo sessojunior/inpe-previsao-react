@@ -1,4 +1,5 @@
-import { useContext, useEffect, useState } from "react";
+import { useContext, useEffect, useMemo } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { ConfigContext } from "../contexts/config-context";
 
 import FrameTop from "./FrameTop";
@@ -7,6 +8,10 @@ import {
   expandForecastInits,
   resolveForecastTime,
 } from "../lib/frameSelection";
+import {
+  createForecastDatesQuery,
+  getForecastDatesViewState,
+} from "../lib/forecastQueries";
 
 export default function Frame({ id }) {
   const {
@@ -21,56 +26,24 @@ export default function Frame({ id }) {
 
   const frame = frames.find((item) => item.id === id);
   const model = models.find((item) => item.value === frame?.model);
-  const [dates, setDates] = useState([]);
-  const [datesStatus, setDatesStatus] = useState("loading");
   const [loadingImages, setLoadingImages] = useState(false);
   const [downloadImageUrl, setDownloadImageUrl] = useState("");
 
-  useEffect(() => {
-    const controller = new AbortController();
-    let isCurrentRequest = true;
-
-    setDates([]);
-    setDatesStatus("loading");
-
-    if (!model?.urlDates) {
-      setDatesStatus("empty");
-      return () => {
-        isCurrentRequest = false;
-      };
-    }
-
-    async function fetchUrlDates() {
-      try {
-        const response = await fetch(model.urlDates, {
-          signal: controller.signal,
-        });
-        if (response.ok === false) {
-          throw new Error(`Falha ao carregar datas: HTTP ${response.status}`);
-        }
-        const data = await response.json();
-        if (isCurrentRequest) {
-          const nextDates = expandForecastInits(data.datesRun, model);
-          setDates(nextDates);
-          setDatesStatus(nextDates.length > 0 ? "ready" : "empty");
-        }
-      } catch (error) {
-        if (error.name === "AbortError" || !isCurrentRequest) {
-          return;
-        }
-
-        console.error(error);
-        setDatesStatus("error");
-      }
-    }
-
-    fetchUrlDates();
-
-    return () => {
-      isCurrentRequest = false;
-      controller.abort();
-    };
-  }, [model, model?.urlDates, model?.value]);
+  const datesQuery = useQuery(createForecastDatesQuery(model));
+  const expandedDates = useMemo(
+    () =>
+      model && datesQuery.data
+        ? expandForecastInits(datesQuery.data, model)
+        : [],
+    [datesQuery.data, model]
+  );
+  const { dates, datesStatus } = model?.urlDates
+    ? getForecastDatesViewState({
+        data: expandedDates,
+        isPending: datesQuery.isPending,
+        isError: datesQuery.isError,
+      })
+    : { dates: [], datesStatus: "empty" };
 
   useEffect(() => {
     if (
