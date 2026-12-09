@@ -8,6 +8,7 @@ import {
   fetchForecastDates,
   fetchMeteogramData,
   getForecastDatesViewState,
+  getMeteogramViewState,
 } from "../src/lib/forecastQueries.js";
 
 function response(body, status = 200) {
@@ -100,6 +101,17 @@ test("fetchMeteogramData supports JSON-only selections", async () => {
   assert.equal(result.dataCsv, null);
 });
 
+test("fetchMeteogramData supports CSV-only selections", async () => {
+  const result = await fetchMeteogramData(null, "/chart.csv", {
+    fetchImpl: fakeFetch({
+      "/chart.csv": responseText("date,value\n2026-12-09,1"),
+    }),
+  });
+
+  assert.equal(result.dataCharts, null);
+  assert.equal(result.dataCsv, "date,value\n2026-12-09,1");
+});
+
 test("fetchMeteogramData propagates an aborted request", async () => {
   const abortError = new DOMException("The operation was aborted", "AbortError");
 
@@ -154,5 +166,37 @@ test("maps forecast date query states to the existing frame states", () => {
   assert.deepEqual(
     getForecastDatesViewState({ data: [], isPending: false, isError: false }),
     { dates: [], datesStatus: "empty" }
+  );
+});
+
+test("maps meteogram query errors to the existing messages", () => {
+  const date = { year: "2026", month: "12", day: "09" };
+
+  assert.deepEqual(
+    getMeteogramViewState({
+      data: undefined,
+      isPending: false,
+      error: new ForecastDataError("missing", { code: "unavailable" }),
+      date,
+    }),
+    {
+      status: "error",
+      message:
+        "Os dados do meteograma não estão disponíveis ou não puderam ser acessados para esta cidade e data.",
+    }
+  );
+
+  assert.deepEqual(
+    getMeteogramViewState({
+      data: undefined,
+      isPending: false,
+      error: new ForecastDataError("request", { code: "request" }),
+      date,
+    }),
+    {
+      status: "error",
+      message:
+        "Não foi possível obter os dados do meteograma para o dia 09/12/2026.",
+    }
   );
 });

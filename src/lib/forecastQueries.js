@@ -202,3 +202,30 @@ export function getForecastDatesViewState({
   };
 }
 
+export function getMeteogramViewState({
+  data,
+  isPending = false,
+  error = null,
+  date,
+}) {
+  if (isPending) {
+    return { status: "loading" };
+  }
+
+  if (error) {
+    return {
+      status: "error",
+      message:
+        error.code === "unavailable"
+          ? "Os dados do meteograma não estão disponíveis ou não puderam ser acessados para esta cidade e data."
+          : `Não foi possível obter os dados do meteograma para o dia ${date.day}/${date.month}/${date.year}.`,
+    };
+  }
+
+  return {
+    status: "ready",
+    dataCharts: data?.dataCharts ?? null,
+    dataCsv: data?.dataCsv ?? null,
+  };
+}
+
