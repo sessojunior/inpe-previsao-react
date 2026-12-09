@@ -119,7 +119,7 @@ export async function fetchMeteogramData(
   const normalizedUrlCsv = normalizeUrl(urlCsv);
 
   try {
-    const [dataCharts, dataCsv] = await Promise.all([
+    const results = await Promise.allSettled([
       normalizedUrlCharts
         ? fetchChartData(normalizedUrlCharts, { signal, fetchImpl })
         : null,
@@ -128,7 +128,15 @@ export async function fetchMeteogramData(
         : null,
     ]);
 
-    return { dataCharts, dataCsv };
+    const failedResult = results.find((result) => result.status === "rejected");
+    if (failedResult) {
+      throw failedResult.reason;
+    }
+
+    return {
+      dataCharts: results[0].value,
+      dataCsv: results[1].value,
+    };
   } catch (error) {
     if (isAbortError(error)) {
       throw error;

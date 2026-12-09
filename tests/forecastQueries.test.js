@@ -5,6 +5,7 @@ import { QueryClient } from "@tanstack/react-query";
 import {
   ForecastDataError,
   createForecastDatesQuery,
+  createMeteogramQuery,
   fetchForecastDates,
   fetchMeteogramData,
   getForecastDatesViewState,
@@ -144,6 +145,44 @@ test("identical forecast queries share one in-flight request", async () => {
 
   assert.equal(calls, 1);
   queryClient.clear();
+});
+
+test("does not overlap a slow meteogram endpoint after its sibling fails", async () => {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retryDelay: 1 } },
+  });
+  let csvCalls = 0;
+  let activeCsvCalls = 0;
+  let maxActiveCsvCalls = 0;
+
+  const fetchImpl = async (url) => {
+    if (url === "/chart.json") {
+      return response({}, 500);
+    }
+
+    csvCalls += 1;
+    activeCsvCalls += 1;
+    maxActiveCsvCalls = Math.max(maxActiveCsvCalls, activeCsvCalls);
+    try {
+      await delay(20);
+      return responseText("date,value\n2026-12-09,1");
+    } finally {
+      activeCsvCalls -= 1;
+    }
+  };
+
+  try {
+    await assert.rejects(
+      queryClient.fetchQuery(
+        createMeteogramQuery("/chart.json", "/chart.csv", { fetchImpl })
+      )
+    );
+
+    assert.equal(csvCalls, 3);
+    assert.equal(maxActiveCsvCalls, 1);
+  } finally {
+    queryClient.clear();
+  }
 });
 
 test("maps forecast date query states to the existing frame states", () => {
