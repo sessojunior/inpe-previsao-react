@@ -1,0 +1,134 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import { QueryClient } from "@tanstack/react-query";
+import {
+  ForecastDataError,
+  createForecastDatesQuery,
+  fetchForecastDates,
+  fetchMeteogramData,
+} from "../src/lib/forecastQueries.js";
+
+function response(body, status = 200) {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    async json() {
+      return body;
+    },
+    async text() {
+      return body;
+    },
+  };
+}
+
+function responseText(body, status = 200) {
+  return response(body, status);
+}
+
+function fakeFetch(responses) {
+  return async (url) => {
+    const result = responses[url];
+    if (!result) {
+      throw new Error(`Unexpected URL: ${url}`);
+    }
+    return result;
+  };
+}
+
+function delay(milliseconds) {
+  return new Promise((resolve) => setTimeout(resolve, milliseconds));
+}
+
+test("fetchForecastDates returns datesRun from a successful response", async () => {
+  const result = await fetchForecastDates("/dates.json", {
+    fetchImpl: async () =>
+      response({ datesRun: ["2026-12-09 00z"] }),
+  });
+
+  assert.deepEqual(result, ["2026-12-09 00z"]);
+});
+
+test("fetchForecastDates classifies HTTP 404 as unavailable", async () => {
+  await assert.rejects(
+    fetchForecastDates("/dates.json", {
+      fetchImpl: async () => response({}, 404),
+    }),
+    (error) => {
+      assert(error instanceof ForecastDataError);
+      assert.equal(error.code, "unavailable");
+      assert.equal(error.status, 404);
+      return true;
+    }
+  );
+});
+
+test("fetchForecastDates rejects a malformed payload", async () => {
+  await assert.rejects(
+    fetchForecastDates("/dates.json", {
+      fetchImpl: async () => response({ datesRun: "not-an-array" }),
+    }),
+    (error) => {
+      assert(error instanceof ForecastDataError);
+      assert.equal(error.code, "unavailable");
+      return true;
+    }
+  );
+});
+
+test("fetchMeteogramData fetches JSON and CSV in parallel", async () => {
+  const result = await fetchMeteogramData("/chart.json", "/chart.csv", {
+    fetchImpl: fakeFetch({
+      "/chart.json": response({ datasets: [{ data: [] }] }),
+      "/chart.csv": responseText("date,value\n2026-12-09,1"),
+    }),
+  });
+
+  assert.deepEqual(result.dataCharts, { data: [] });
+  assert.equal(result.dataCsv, "date,value\n2026-12-09,1");
+});
+
+test("fetchMeteogramData supports JSON-only selections", async () => {
+  const result = await fetchMeteogramData("/chart.json", null, {
+    fetchImpl: fakeFetch({
+      "/chart.json": response({ datasets: [{ data: [{ temp: 1 }] }] }),
+    }),
+  });
+
+  assert.deepEqual(result.dataCharts, { data: [{ temp: 1 }] });
+  assert.equal(result.dataCsv, null);
+});
+
+test("fetchMeteogramData propagates an aborted request", async () => {
+  const abortError = new DOMException("The operation was aborted", "AbortError");
+
+  await assert.rejects(
+    fetchMeteogramData("/chart.json", null, {
+      fetchImpl: async () => {
+        throw abortError;
+      },
+    }),
+    (error) => error === abortError
+  );
+});
+
+test("identical forecast queries share one in-flight request", async () => {
+  const queryClient = new QueryClient();
+  let calls = 0;
+  const model = { value: "BAM", urlDates: "/dates.json" };
+  const query = createForecastDatesQuery(model, {
+    fetchImpl: async () => {
+      calls += 1;
+      await delay(5);
+      return response({ datesRun: ["2026-12-09 00z"] });
+    },
+  });
+
+  await Promise.all([
+    queryClient.fetchQuery(query),
+    queryClient.fetchQuery(query),
+  ]);
+
+  assert.equal(calls, 1);
+  queryClient.clear();
+});
