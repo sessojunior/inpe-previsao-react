@@ -6,7 +6,7 @@ export default defineConfig({
   plugins: [react()],
   base: "/inpe-previsao-react",
   server: {
-    host: true,
+    host: "test.cptec.inpe.br",
     allowedHosts: ["localhost", "test.cptec.inpe.br"],
   },
 });
