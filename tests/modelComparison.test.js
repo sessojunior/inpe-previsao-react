@@ -1,0 +1,116 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import test from "node:test";
+import { register } from "node:module";
+
+register(
+  `data:text/javascript,${encodeURIComponent(`
+    export async function resolve(specifier, context, defaultResolve) {
+      const resolved = await defaultResolve(specifier, context, defaultResolve);
+      if (resolved.url.endsWith(".json")) {
+        return { ...resolved, importAttributes: { type: "json" } };
+      }
+      return resolved;
+    }
+  `)}`,
+  import.meta.url
+);
+
+const { findComparisonCandidate, getForecastValidTime } = await import(
+  "../src/lib/modelComparison.js"
+);
+
+const models = JSON.parse(
+  fs.readFileSync(new URL("../src/data/models.json", import.meta.url), "utf8")
+);
+const monan = models.find((model) => model.value === "MONAN");
+const brams08 = models.find((model) => model.value === "BRAMS08");
+const globalBam = models.find((model) => model.value === "Global_BAM");
+
+const anchorFrame = {
+  model: "MONAN",
+  group: "t",
+  product: "t_2m",
+  region: "ams",
+  city: null,
+  init: "2026-12-09 00z",
+  forecastTime: "012",
+};
+
+test("converts initialization and forecast step to an exact UTC valid time", async () => {
+  assert.equal(
+    getForecastValidTime("2026-12-09 12z", "012"),
+    "2026-12-10T00:00:00.000Z"
+  );
+});
+
+test("finds another model step with the same valid time", async () => {
+  const candidate = findComparisonCandidate({
+    anchorFrame,
+    anchorModel: monan,
+    candidateModel: brams08,
+    candidateDates: ["2026-12-09 00z"],
+  });
+
+  assert.equal(candidate.model.value, "BRAMS08");
+  assert.deepEqual(candidate.frame, {
+    model: "BRAMS08",
+    group: "t",
+    product: "t_2m",
+    region: "ams",
+    city: null,
+    init: "2026-12-09 00z",
+    forecastTime: "012",
+    isPlaying: false,
+  });
+  assert.equal(candidate.validTime, "2026-12-09T12:00:00.000Z");
+});
+
+test("prefers the newest candidate run for the same valid time", async () => {
+  const candidate = findComparisonCandidate({
+    anchorFrame,
+    anchorModel: monan,
+    candidateModel: brams08,
+    candidateDates: ["2026-12-08 00z", "2026-12-09 00z"],
+  });
+
+  assert.equal(candidate.frame.init, "2026-12-09 00z");
+  assert.equal(candidate.frame.forecastTime, "012");
+});
+
+test("rejects a candidate without the reference region or product", async () => {
+  const incompatibleModel = {
+    ...brams08,
+    value: "INCOMPATIBLE",
+    options: {
+      ...brams08.options,
+      products: brams08.options.products.map((product) =>
+        product.value === "t_2m"
+          ? { ...product, regions: ["sul"] }
+          : product
+      ),
+    },
+  };
+
+  assert.equal(
+    findComparisonCandidate({
+      anchorFrame,
+      anchorModel: monan,
+      candidateModel: incompatibleModel,
+      candidateDates: ["2026-12-09 00z"],
+    }),
+    null
+  );
+});
+
+test("rejects a candidate without an exact valid step", async () => {
+  assert.equal(
+    findComparisonCandidate({
+      anchorFrame: { ...anchorFrame, forecastTime: "015" },
+      anchorModel: monan,
+      candidateModel: globalBam,
+      candidateDates: ["2026-12-09 00z"],
+    }),
+    null
+  );
+});
