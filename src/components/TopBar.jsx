@@ -15,6 +15,7 @@ import { createForecastDatesQuery } from "../lib/forecastQueries";
 import {
   findComparisonCandidate,
   getComparisonTargetFrameId,
+  getComparisonFrameStatus,
   getForecastValidTime,
   isComparisonAligned,
   removeComparisonFrame,
@@ -53,6 +54,40 @@ function formatRun(init) {
   return `${init.slice(8, 10)}/${init.slice(5, 7)} ${init.slice(11, 13)}Z`;
 }
 
+function getFrameStatusLabel(status) {
+  if (status.kind === "reference") {
+    return "Referência";
+  }
+
+  if (status.kind === "compared") {
+    return "Na comparação";
+  }
+
+  if (status.kind === "compatible") {
+    return "Compatível, não incluído";
+  }
+
+  const reasonLabels = {
+    product: "produto diferente",
+    region: "região diferente",
+    "valid-time": "horário válido diferente",
+    missing: "dados insuficientes",
+  };
+  return `Fora da comparação · ${reasonLabels[status.reason] ?? "não compatível"}`;
+}
+
+function getFrameStatusClass(status) {
+  if (status.kind === "reference" || status.kind === "compared") {
+    return "text-blue-700";
+  }
+
+  if (status.kind === "compatible") {
+    return "text-green-700";
+  }
+
+  return "text-gray-500";
+}
+
 export default function TopBar() {
   const {
     config,
@@ -75,18 +110,25 @@ export default function TopBar() {
   const visibleFrames = frames.slice(0, config.quantityFrames);
   const activeFrame =
     visibleFrames.find((frame) => frame.id === activeFrameId) ?? visibleFrames[0];
+  const storedComparison = config.comparison?.active
+    ? config.comparison
+    : null;
+  const storedAnchorFrameId =
+    storedComparison?.anchorFrameId ?? storedComparison?.frameIds?.[0];
+  const referenceFrame =
+    frames.find((frame) => frame.id === storedAnchorFrameId) ?? activeFrame;
   const anchorModel = models.find(
-    (model) => model.value === activeFrame?.model
+    (model) => model.value === referenceFrame?.model
   );
-  const anchorProduct = findProduct(anchorModel, activeFrame?.product);
+  const anchorProduct = findProduct(anchorModel, referenceFrame?.product);
   const anchorValidTime = getForecastValidTime(
-    activeFrame?.init,
-    activeFrame?.forecastTime
+    referenceFrame?.init,
+    referenceFrame?.forecastTime
   );
   const canCompare = Boolean(
-    activeFrame?.region &&
-      activeFrame?.init &&
-      activeFrame?.forecastTime !== null &&
+    referenceFrame?.region &&
+      referenceFrame?.init &&
+      referenceFrame?.forecastTime !== null &&
       anchorModel?.urlImage &&
       anchorProduct
   );
@@ -116,22 +158,20 @@ export default function TopBar() {
     return models
       .map((candidateModel, index) =>
         findComparisonCandidate({
-          anchorFrame: activeFrame,
+          anchorFrame: referenceFrame,
           anchorModel,
           candidateModel,
           candidateDates: dateQueries[index]?.data ?? [],
         })
       )
       .filter(Boolean);
-  }, [activeFrame, anchorModel, canCompare, dateQueries, models]);
+  }, [anchorModel, canCompare, dateQueries, models, referenceFrame]);
 
   const datesLoading =
     comparisonOpen && canCompare && dateQueries.some((query) => query.isPending);
   const datesError =
     comparisonOpen && canCompare && dateQueries.some((query) => query.isError);
-  const comparisonConfig = config.comparison?.active
-    ? config.comparison
-    : null;
+  const comparisonConfig = storedComparison;
   const comparisonAligned = isComparisonAligned({
     frames,
     quantityFrames: config.quantityFrames,
@@ -139,24 +179,31 @@ export default function TopBar() {
   });
   const comparison = comparisonAligned ? comparisonConfig : null;
 
+  const visibleFrameEntries = useMemo(
+    () =>
+      visibleFrames.map((frame) => {
+        const model = models.find((item) => item.value === frame.model);
+        const product = findProduct(model, frame.product);
+        const status = getComparisonFrameStatus({
+          frame,
+          anchorFrame: referenceFrame,
+          comparison,
+        });
+
+        return { frame, model, product, status };
+      }),
+    [comparison, models, referenceFrame, visibleFrames]
+  );
+
   const comparisonItems = useMemo(() => {
-    if (!comparison) {
-      return [];
-    }
-
-    const anchorFrameId = comparison.anchorFrameId ?? comparison.frameIds[0];
-
-    return comparison.frameIds
-      .filter((frameId) => frameId !== anchorFrameId)
-      .map((frameId) => {
-        const frame = frames.find((item) => item.id === frameId);
-        const model = models.find((item) => item.value === frame?.model);
-        const product = findProduct(model, frame?.product);
-
-        return frame && model && product ? { frame, model, product } : null;
-      })
-      .filter(Boolean);
-  }, [comparison, frames, models]);
+    return visibleFrameEntries.filter(
+      ({ frame, status }) =>
+        status.kind === "compared" && frame.id !== referenceFrame.id
+    );
+  }, [referenceFrame.id, visibleFrameEntries]);
+  const hasAddedComparisonFrames = comparisonItems.some(({ frame }) =>
+    comparison?.addedFrameIds?.includes(frame.id)
+  );
 
   const availableCandidates = useMemo(
     () =>
@@ -220,7 +267,7 @@ export default function TopBar() {
         ? { ...frame, ...candidate.frame }
         : frame
     );
-    const anchorFrameId = comparison?.anchorFrameId ?? activeFrame?.id;
+    const anchorFrameId = comparison?.anchorFrameId ?? referenceFrame?.id;
     const baseQuantityFrames =
       comparison?.baseQuantityFrames ?? config.quantityFrames;
     const frameIds = [
@@ -238,11 +285,15 @@ export default function TopBar() {
         active: true,
         validTime: candidate.validTime,
         frameIds,
+        addedFrameIds: [
+          ...(comparison?.addedFrameIds ?? []),
+          targetFrameId,
+        ].filter((id, index, values) => values.indexOf(id) === index),
         anchorFrameId,
         baseQuantityFrames,
-        product: activeFrame.product,
-        region: activeFrame.region,
-        city: activeFrame.city ?? null,
+        product: referenceFrame.product,
+        region: referenceFrame.region,
+        city: referenceFrame.city ?? null,
       },
     });
     setOpenPanel(null);
@@ -251,6 +302,31 @@ export default function TopBar() {
         candidate.validTime
       )}.`
     );
+  };
+
+  const handleIncludeVisibleFrame = (entry) => {
+    const anchorFrameId = comparison?.anchorFrameId ?? referenceFrame.id;
+    const frameIds = [
+      ...(comparison?.frameIds ?? [anchorFrameId]),
+      entry.frame.id,
+    ].filter((id, index, values) => values.indexOf(id) === index);
+
+    updateLocalConfig({
+      ...config,
+      comparison: {
+        active: true,
+        validTime: comparison?.validTime ?? anchorValidTime,
+        frameIds,
+        addedFrameIds: comparison?.addedFrameIds ?? [],
+        anchorFrameId,
+        baseQuantityFrames:
+          comparison?.baseQuantityFrames ?? config.quantityFrames,
+        product: referenceFrame.product,
+        region: referenceFrame.region,
+        city: referenceFrame.city ?? null,
+      },
+    });
+    toast.success(`${entry.model.label} incluído na comparação.`);
   };
 
   const handleRemoveComparison = (item) => {
@@ -349,7 +425,7 @@ export default function TopBar() {
                     {anchorModel.label} · {anchorProduct.label || anchorProduct.value}
                   </p>
                   <p className="text-xs text-gray-600">
-                    Região: {activeFrame.region}
+                    Região: {referenceFrame.region}
                   </p>
                   <p className="text-xs font-medium text-blue-700">
                     Válido em: {formatValidTime(anchorValidTime)}
@@ -378,34 +454,54 @@ export default function TopBar() {
               </div>
             )}
 
-            {comparisonItems.length > 0 && (
+            {visibleFrameEntries.length > 0 && (
               <div className="border-b border-gray-200 p-3">
                 <p className="px-1 text-[11px] font-bold uppercase tracking-wide text-gray-500">
-                  Já adicionados
+                  Quadros exibidos
                 </p>
                 <div className="mt-1 space-y-1">
-                  {comparisonItems.map((item) => (
+                  {visibleFrameEntries.map((entry) => (
                     <div
-                      key={item.frame.id}
+                      key={entry.frame.id}
                       className="flex items-center justify-between rounded-md bg-gray-50 px-2 py-2"
                     >
                       <span className="min-w-0">
                         <span className="block truncate text-xs font-bold">
-                          {item.model.label}
+                          {entry.model?.label ?? "Modelo indisponível"}
                         </span>
                         <span className="block text-[11px] text-gray-600">
-                          Rodada {formatRun(item.frame.init)} · previsão +
-                          {Number(item.frame.forecastTime)}h
+                          Rodada {formatRun(entry.frame.init)} · previsão +
+                          {Number(entry.frame.forecastTime)}h
+                        </span>
+                        <span
+                          className={`block text-[11px] font-medium ${getFrameStatusClass(
+                            entry.status
+                          )}`}
+                        >
+                          {getFrameStatusLabel(entry.status)}
                         </span>
                       </span>
-                      <button
-                        type="button"
-                        className="ml-2 shrink-0 rounded px-2 py-1 text-xs font-medium text-red-700 hover:bg-red-100"
-                        onClick={() => handleRemoveComparison(item)}
-                        aria-label={`Remover ${item.model.label} da comparação`}
-                      >
-                        Remover
-                      </button>
+                      {entry.status.kind === "compatible" && (
+                        <button
+                          type="button"
+                          className="ml-2 shrink-0 rounded px-2 py-1 text-xs font-medium text-green-700 hover:bg-green-100"
+                          onClick={() => handleIncludeVisibleFrame(entry)}
+                          aria-label={`Incluir ${entry.model.label} na comparação`}
+                        >
+                          Incluir
+                        </button>
+                      )}
+                      {entry.status.kind === "compared" &&
+                        entry.frame.id !== referenceFrame.id && (
+                          <button
+                            type="button"
+                            className="ml-2 shrink-0 rounded px-2 py-1 text-xs font-medium text-red-700 hover:bg-red-100"
+                            onClick={() => handleRemoveComparison(entry)}
+                            aria-label={`Remover ${entry.model.label} da comparação`}
+                          >
+                            Remover
+                          </button>
+                        )}
                     </div>
                   ))}
                 </div>
@@ -432,7 +528,7 @@ export default function TopBar() {
               )}
               {!datesLoading && canCompare && !datesError && !targetFrameId && (
                 <p className="p-3 text-xs text-gray-600" role="status">
-                  {comparisonItems.length > 0
+                  {hasAddedComparisonFrames
                     ? "Os quatro quadros já estão visíveis. Remova um item acima ou reduza a quantidade de quadros para adicionar outro."
                     : "Os quatro quadros já estão visíveis. Reduza a quantidade de quadros para adicionar outro."}
                 </p>

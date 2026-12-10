@@ -125,6 +125,9 @@ function sanitizeConfig(config, fallback) {
   const comparisonFrameIds = comparison?.frameIds?.filter((id) =>
     Number.isInteger(id)
   );
+  const comparisonAddedFrameIds = comparison?.addedFrameIds?.filter((id) =>
+    Number.isInteger(id)
+  );
 
   return {
     showHeaderFooter:
@@ -142,6 +145,11 @@ function sanitizeConfig(config, fallback) {
             active: true,
             validTime: comparison.validTime,
             frameIds: comparisonFrameIds,
+            addedFrameIds: Array.isArray(comparison.addedFrameIds)
+              ? comparisonAddedFrameIds.filter((id) =>
+                  comparisonFrameIds.includes(id)
+                )
+              : comparisonFrameIds,
             anchorFrameId: Number.isInteger(comparison.anchorFrameId)
               ? comparison.anchorFrameId
               : comparisonFrameIds[0] ?? null,
@@ -172,6 +180,7 @@ export default function ConfigProvider({ children }) {
       active: false,
       validTime: null,
       frameIds: [],
+      addedFrameIds: [],
       anchorFrameId: null,
       baseQuantityFrames: null,
     },

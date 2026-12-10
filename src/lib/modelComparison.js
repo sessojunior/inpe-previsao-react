@@ -188,6 +188,43 @@ export function isComparisonAligned({ frames, quantityFrames, comparison }) {
   );
 }
 
+export function getComparisonFrameStatus({ frame, anchorFrame, comparison }) {
+  if (!frame || !anchorFrame) {
+    return { kind: "outside", reason: "missing" };
+  }
+
+  const anchorFrameId = comparison?.anchorFrameId ?? anchorFrame.id;
+  if (frame.id === anchorFrameId) {
+    return { kind: "reference" };
+  }
+
+  if (comparison?.active && comparison.frameIds?.includes(frame.id)) {
+    return { kind: "compared" };
+  }
+
+  if (frame.product !== anchorFrame.product) {
+    return { kind: "outside", reason: "product" };
+  }
+
+  if (
+    frame.region !== anchorFrame.region ||
+    (frame.city ?? null) !== (anchorFrame.city ?? null)
+  ) {
+    return { kind: "outside", reason: "region" };
+  }
+
+  const frameValidTime = getForecastValidTime(frame.init, frame.forecastTime);
+  const anchorValidTime = getForecastValidTime(
+    anchorFrame.init,
+    anchorFrame.forecastTime
+  );
+  if (!frameValidTime || !anchorValidTime || frameValidTime !== anchorValidTime) {
+    return { kind: "outside", reason: "valid-time" };
+  }
+
+  return { kind: "compatible" };
+}
+
 export function removeComparisonFrame({
   frames,
   quantityFrames,
@@ -210,8 +247,27 @@ export function removeComparisonFrame({
     return null;
   }
 
-  const remainingCandidateIds = candidateFrameIds.filter((id) => id !== frameId);
-  const remainingFrames = remainingCandidateIds.map((id) =>
+  const addedFrameIds = Array.isArray(comparison.addedFrameIds)
+    ? comparison.addedFrameIds.filter((id) => candidateFrameIds.includes(id))
+    : candidateFrameIds;
+  if (!addedFrameIds.includes(frameId)) {
+    const nextFrameIds = [
+      anchorFrameId,
+      ...candidateFrameIds.filter((id) => id !== frameId),
+    ];
+
+    return {
+      frames,
+      quantityFrames,
+      comparison:
+        nextFrameIds.length > 1
+          ? { ...comparison, frameIds: nextFrameIds, addedFrameIds }
+          : { active: false, validTime: null, frameIds: [] },
+    };
+  }
+
+  const remainingAddedIds = addedFrameIds.filter((id) => id !== frameId);
+  const remainingFrames = remainingAddedIds.map((id) =>
     frames.find((frame) => frame.id === id)
   );
   if (remainingFrames.some((frame) => !frame)) {
@@ -223,6 +279,9 @@ export function removeComparisonFrame({
     : quantityFrames - candidateFrameIds.length;
   const targetFrameIds = remainingFrames.map(
     (_, index) => baseQuantityFrames + index + 1
+  );
+  const remainingComparedIds = candidateFrameIds.filter(
+    (id) => !addedFrameIds.includes(id)
   );
   const nextFrames = frames.map((frame) => {
     const targetIndex = targetFrameIds.indexOf(frame.id);
@@ -238,11 +297,17 @@ export function removeComparisonFrame({
 
   return {
     frames: nextFrames,
-    quantityFrames: baseQuantityFrames + remainingFrames.length,
-    comparison: remainingFrames.length
+    quantityFrames: Math.max(
+      baseQuantityFrames,
+      ...remainingComparedIds,
+      ...targetFrameIds
+    ),
+    comparison:
+      remainingComparedIds.length + remainingFrames.length > 0
       ? {
           ...comparison,
-          frameIds: [anchorFrameId, ...targetFrameIds],
+          frameIds: [anchorFrameId, ...remainingComparedIds, ...targetFrameIds],
+          addedFrameIds: targetFrameIds,
           anchorFrameId,
           baseQuantityFrames,
         }

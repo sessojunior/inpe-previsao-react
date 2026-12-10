@@ -18,6 +18,7 @@ register(
 
 const {
   findComparisonCandidate,
+  getComparisonFrameStatus,
   getComparisonTargetFrameId,
   getForecastValidTime,
   isComparisonAligned,
@@ -230,6 +231,7 @@ test("removes a comparison frame, compacts the remaining frames, and preserves t
       active: true,
       validTime: "2026-12-09T12:00:00.000Z",
       frameIds: [1, 2, 3],
+      addedFrameIds: [2, 3],
       anchorFrameId: 1,
       baseQuantityFrames: 1,
       product: "t_2m",
@@ -241,6 +243,7 @@ test("removes a comparison frame, compacts the remaining frames, and preserves t
 
   assert.equal(result.quantityFrames, 2);
   assert.deepEqual(result.comparison.frameIds, [1, 2]);
+  assert.deepEqual(result.comparison.addedFrameIds, [2]);
   assert.equal(result.frames.find((frame) => frame.id === 1).model, "MONAN");
   assert.equal(result.frames.find((frame) => frame.id === 2).model, "BRAMS08");
 });
@@ -253,6 +256,7 @@ test("removing the last comparison frame exits comparison mode", async () => {
       active: true,
       validTime: "2026-12-09T12:00:00.000Z",
       frameIds: [1, 2],
+      addedFrameIds: [2],
       anchorFrameId: 1,
       baseQuantityFrames: 1,
       product: "t_2m",
@@ -268,4 +272,78 @@ test("removing the last comparison frame exits comparison mode", async () => {
     validTime: null,
     frameIds: [],
   });
+});
+
+test("classifies visible frames as reference, compared, compatible, or outside comparison", async () => {
+  const comparison = {
+    active: true,
+    validTime: "2026-12-09T12:00:00.000Z",
+    frameIds: [1, 2],
+    anchorFrameId: 1,
+    baseQuantityFrames: 1,
+    product: "t_2m",
+    region: "ams",
+    city: null,
+  };
+
+  assert.equal(
+    getComparisonFrameStatus({
+      frame: anchorFrame,
+      anchorFrame,
+      comparison,
+    }).kind,
+    "reference"
+  );
+  assert.equal(
+    getComparisonFrameStatus({
+      frame: { ...anchorFrame, id: 2, model: "BRAMS08" },
+      anchorFrame,
+      comparison,
+    }).kind,
+    "compared"
+  );
+  assert.equal(
+    getComparisonFrameStatus({
+      frame: { ...anchorFrame, id: 3 },
+      anchorFrame,
+      comparison: { ...comparison, frameIds: [1, 2] },
+    }).kind,
+    "compatible"
+  );
+  assert.equal(
+    getComparisonFrameStatus({
+      frame: { ...anchorFrame, id: 3, forecastTime: "015" },
+      anchorFrame,
+      comparison,
+    }).reason,
+    "valid-time"
+  );
+});
+
+test("removing a pre-existing compared frame keeps it visible", async () => {
+  const result = removeComparisonFrame({
+    frames: [
+      anchorFrame,
+      { ...anchorFrame, id: 2, model: "BRAMS08" },
+      { ...anchorFrame, id: 3, model: "Global_BAM" },
+    ],
+    quantityFrames: 3,
+    comparison: {
+      active: true,
+      validTime: "2026-12-09T12:00:00.000Z",
+      frameIds: [1, 2, 3],
+      addedFrameIds: [3],
+      anchorFrameId: 1,
+      baseQuantityFrames: 2,
+      product: "t_2m",
+      region: "ams",
+      city: null,
+    },
+    frameId: 2,
+  });
+
+  assert.equal(result.quantityFrames, 3);
+  assert.deepEqual(result.comparison.frameIds, [1, 3]);
+  assert.deepEqual(result.comparison.addedFrameIds, [3]);
+  assert.equal(result.frames.find((frame) => frame.id === 2).model, "BRAMS08");
 });
