@@ -18,6 +18,7 @@ register(
 
 const {
   addFrameToComparison,
+  addFrameToComparisonAsReference,
   findComparisonCandidate,
   getComparisonFrameStatus,
   getComparisonTargetFrameId,
@@ -26,6 +27,8 @@ const {
   removeFrameFromComparison,
   removeComparisonFrame,
   removeVisibleFrame,
+  setComparisonReference,
+  updateComparisonReferenceTime,
 } = await import(
   "../src/lib/modelComparison.js"
 );
@@ -34,6 +37,7 @@ const models = JSON.parse(
   fs.readFileSync(new URL("../src/data/models.json", import.meta.url), "utf8")
 );
 const monan = models.find((model) => model.value === "MONAN");
+const eta08 = models.find((model) => model.value === "ETA08");
 const brams08 = models.find((model) => model.value === "BRAMS08");
 const globalBam = models.find((model) => model.value === "Global_BAM");
 
@@ -46,6 +50,37 @@ const anchorFrame = {
   city: null,
   init: "2026-12-09 00z",
   forecastTime: "012",
+};
+
+const compatibleTimeModels = {
+  reference: {
+    value: "REF",
+    options: {
+      products: [
+        {
+          value: "t_2m",
+          regions: ["ams"],
+          periodStart: "000",
+          periodEnd: "024",
+          periodHours: 3,
+        },
+      ],
+    },
+  },
+  candidate: {
+    value: "OTHER",
+    options: {
+      products: [
+        {
+          value: "t_2m",
+          regions: ["ams"],
+          periodStart: "000",
+          periodEnd: "024",
+          periodHours: 6,
+        },
+      ],
+    },
+  },
 };
 
 test("converts initialization and forecast step to an exact UTC valid time", async () => {
@@ -101,6 +136,49 @@ test("finds another run of the same model for the same valid time", async () => 
   assert.equal(candidate.frame.init, "2026-12-08 12z");
   assert.equal(candidate.frame.forecastTime, "024");
   assert.equal(candidate.validTime, "2026-12-09T12:00:00.000Z");
+});
+
+test("finds a previous run that reaches the same future target date", () => {
+  const candidate = findComparisonCandidate({
+    anchorFrame: { ...anchorFrame, forecastTime: "144" },
+    anchorModel: monan,
+    candidateModel: monan,
+    candidateDates: ["2026-12-09 00z", "2026-12-08 00z"],
+  });
+
+  assert.equal(candidate.frame.init, "2026-12-08 00z");
+  assert.equal(candidate.frame.forecastTime, "168");
+  assert.equal(candidate.validTime, "2026-12-15T00:00:00.000Z");
+});
+
+test("does not choose a future run when comparing the same model", () => {
+  const candidate = findComparisonCandidate({
+    anchorFrame: { ...anchorFrame, forecastTime: "144" },
+    anchorModel: monan,
+    candidateModel: monan,
+    candidateDates: [
+      "2026-12-10 00z",
+      "2026-12-09 00z",
+      "2026-12-08 00z",
+    ],
+  });
+
+  assert.equal(candidate.frame.init, "2026-12-08 00z");
+  assert.equal(candidate.frame.forecastTime, "168");
+  assert.equal(candidate.validTime, "2026-12-15T00:00:00.000Z");
+});
+
+test("maps the real ETA run to the MONAN future target date", () => {
+  const candidate = findComparisonCandidate({
+    anchorFrame: { ...anchorFrame, forecastTime: "144" },
+    anchorModel: monan,
+    candidateModel: eta08,
+    candidateDates: ["2026-12-09 00z"],
+  });
+
+  assert.equal(candidate.frame.init, "2026-12-09 00z");
+  assert.equal(candidate.frame.forecastTime, "144");
+  assert.equal(candidate.validTime, "2026-12-15T00:00:00.000Z");
 });
 
 test("rejects a candidate without the reference region or product", async () => {
@@ -211,6 +289,138 @@ test("rejects a comparison when one of its frames is hidden", async () => {
       },
     }),
     false
+  );
+});
+
+test("accepts a visible model with a different current hour when valid times overlap", () => {
+  const referenceFrame = {
+    ...anchorFrame,
+    model: "REF",
+  };
+  const candidateFrame = {
+    ...anchorFrame,
+    id: 2,
+    model: "OTHER",
+    forecastTime: "006",
+  };
+
+  assert.equal(
+    getComparisonFrameStatus({
+      frame: candidateFrame,
+      anchorFrame: referenceFrame,
+      anchorModel: compatibleTimeModels.reference,
+      frameModel: compatibleTimeModels.candidate,
+      comparison: null,
+    }).kind,
+    "compatible"
+  );
+
+  const result = addFrameToComparison({
+    frames: [referenceFrame, candidateFrame],
+    quantityFrames: 2,
+    comparison: null,
+    anchorFrame: referenceFrame,
+    anchorModel: compatibleTimeModels.reference,
+    frameModel: compatibleTimeModels.candidate,
+    frameId: 2,
+  });
+
+  assert.equal(result.comparison.active, true);
+  assert.deepEqual(result.comparison.frameIds, [1, 2]);
+});
+
+test("keeps a comparison available when compared frames use different compatible current hours", () => {
+  const referenceFrame = {
+    ...anchorFrame,
+    model: "REF",
+  };
+  const comparedFrame = {
+    ...anchorFrame,
+    id: 2,
+    model: "OTHER",
+    forecastTime: "006",
+  };
+
+  assert.equal(
+    isComparisonAligned({
+      frames: [referenceFrame, comparedFrame],
+      quantityFrames: 2,
+      models: [compatibleTimeModels.reference, compatibleTimeModels.candidate],
+      comparison: {
+        active: true,
+        validTime: "2026-12-09T12:00:00.000Z",
+        frameIds: [1, 2],
+        anchorFrameId: 1,
+        product: "t_2m",
+        region: "ams",
+        city: null,
+      },
+    }),
+    true
+  );
+});
+
+test("updates the comparison target when the reference forecast hour changes", () => {
+  const referenceFrame = {
+    ...anchorFrame,
+    model: "REF",
+  };
+  const comparedFrame = {
+    ...anchorFrame,
+    id: 2,
+    model: "OTHER",
+    forecastTime: "006",
+  };
+  const comparison = {
+    active: true,
+    validTime: "2026-12-09T12:00:00.000Z",
+    frameIds: [1, 2],
+    anchorFrameId: 1,
+    product: "t_2m",
+    region: "ams",
+    city: null,
+  };
+  const nextComparison = updateComparisonReferenceTime({
+    comparison,
+    frame: referenceFrame,
+    init: referenceFrame.init,
+    forecastTime: "015",
+  });
+
+  assert.equal(nextComparison.validTime, "2026-12-09T15:00:00.000Z");
+  assert.equal(
+    isComparisonAligned({
+      frames: [{ ...referenceFrame, forecastTime: "015" }, comparedFrame],
+      quantityFrames: 2,
+      comparison: nextComparison,
+      models: [compatibleTimeModels.reference, compatibleTimeModels.candidate],
+    }),
+    true
+  );
+});
+
+test("rejects a visible model when its available valid times do not overlap", () => {
+  const referenceFrame = {
+    ...anchorFrame,
+    model: "REF",
+  };
+  const nonOverlappingFrame = {
+    ...anchorFrame,
+    id: 2,
+    model: "OTHER",
+    init: "2026-12-12 00z",
+    forecastTime: "006",
+  };
+
+  assert.deepEqual(
+    getComparisonFrameStatus({
+      frame: nonOverlappingFrame,
+      anchorFrame: referenceFrame,
+      anchorModel: compatibleTimeModels.reference,
+      frameModel: compatibleTimeModels.candidate,
+      comparison: null,
+    }),
+    { kind: "outside", reason: "valid-time" }
   );
 });
 
@@ -370,6 +580,90 @@ test("promotes another compared frame when removing the reference only", () => {
   assert.equal(result.comparison.anchorFrameId, 2);
   assert.deepEqual(result.comparison.frameIds, [2, 3]);
   assert.deepEqual(result.comparison.addedFrameIds, [3]);
+});
+
+test("changes the comparison reference without removing the compared frames", () => {
+  const secondFrame = {
+    ...anchorFrame,
+    id: 2,
+    model: "BRAMS08",
+    forecastTime: "015",
+  };
+  const thirdFrame = {
+    ...anchorFrame,
+    id: 3,
+    model: "Global_BAM",
+    forecastTime: "018",
+  };
+  const frames = [anchorFrame, secondFrame, thirdFrame];
+
+  const result = setComparisonReference({
+    frames,
+    comparison: {
+      active: true,
+      validTime: "2026-12-09T12:00:00.000Z",
+      frameIds: [1, 2, 3],
+      addedFrameIds: [2, 3],
+      anchorFrameId: 1,
+      baseQuantityFrames: 1,
+      product: "t_2m",
+      region: "ams",
+      city: null,
+    },
+    frameId: 2,
+  });
+
+  assert.deepEqual(result.frames, frames);
+  assert.equal(result.comparison.anchorFrameId, 2);
+  assert.deepEqual(result.comparison.frameIds, [2, 1, 3]);
+  assert.deepEqual(result.comparison.addedFrameIds, [3]);
+  assert.equal(result.comparison.validTime, "2026-12-09T15:00:00.000Z");
+  assert.equal(result.comparison.product, "t_2m");
+  assert.equal(result.comparison.region, "ams");
+});
+
+test("adds a visible compatible frame and makes it the reference in one action", () => {
+  const referenceFrame = {
+    ...anchorFrame,
+    model: "REF",
+  };
+  const visibleFrame = {
+    ...anchorFrame,
+    id: 2,
+    model: "OTHER",
+    forecastTime: "006",
+  };
+
+  const result = addFrameToComparisonAsReference({
+    frames: [referenceFrame, visibleFrame],
+    quantityFrames: 2,
+    comparison: null,
+    anchorFrame: referenceFrame,
+    anchorModel: compatibleTimeModels.reference,
+    frameModel: compatibleTimeModels.candidate,
+    frameId: 2,
+  });
+
+  assert.equal(result.comparison.active, true);
+  assert.equal(result.comparison.anchorFrameId, 2);
+  assert.deepEqual(result.comparison.frameIds, [2, 1]);
+  assert.deepEqual(result.comparison.addedFrameIds, []);
+  assert.equal(result.comparison.validTime, "2026-12-09T06:00:00.000Z");
+});
+
+test("does not promote a frame that is not already in the comparison", () => {
+  const result = setComparisonReference({
+    frames: [anchorFrame, { ...anchorFrame, id: 2, model: "BRAMS08" }],
+    comparison: {
+      active: true,
+      validTime: "2026-12-09T12:00:00.000Z",
+      frameIds: [1],
+      anchorFrameId: 1,
+    },
+    frameId: 2,
+  });
+
+  assert.equal(result, null);
 });
 
 test("adds a visible compatible frame without changing the layout", () => {

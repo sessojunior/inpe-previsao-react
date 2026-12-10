@@ -83,6 +83,7 @@ export function canStartComparisonPlayback({
   frames = [],
   quantityFrames,
   comparison,
+  models = [],
 }) {
   const frameIds = getComparisonFrameIds({
     frames,
@@ -95,6 +96,33 @@ export function canStartComparisonPlayback({
   }
 
   const frameById = new Map(frames.map((frame) => [frame.id, frame]));
+
+  if (Array.isArray(models) && models.length > 0) {
+    const modelByValue = new Map(models.map((model) => [model.value, model]));
+    const referenceFrame = frameById.get(comparison.anchorFrameId ?? frameIds[0]);
+    const referenceValidTime = getForecastValidTime(
+      referenceFrame?.init,
+      referenceFrame?.forecastTime
+    );
+
+    if (!referenceValidTime) {
+      return false;
+    }
+
+    return frameIds.every((frameId) => {
+      const frame = frameById.get(frameId);
+      const model = modelByValue.get(frame?.model);
+      return Boolean(
+        frame &&
+          model &&
+          getComparisonFrameForecastTime({
+            frame,
+            model,
+            validTime: referenceValidTime,
+          })
+      );
+    });
+  }
 
   return frameIds.every((frameId) => {
     const frame = frameById.get(frameId);
@@ -111,12 +139,14 @@ export function areComparisonFramesReady({
   quantityFrames,
   comparison,
   loadedFrameIds = [],
+  models = [],
 }) {
   if (
     !canStartComparisonPlayback({
       frames,
       quantityFrames,
       comparison,
+      models,
     })
   ) {
     return false;
@@ -136,6 +166,7 @@ export function isComparisonPlaybackActive({
   frames,
   quantityFrames,
   comparison,
+  models = [],
 }) {
   if (!config?.isComparisonPlaying) {
     return false;
@@ -152,6 +183,7 @@ export function isComparisonPlaybackActive({
       quantityFrames,
       comparison,
       loadedFrameIds: config.comparisonFramesWithImagesLoaded,
+      models,
     })
   ) {
     return false;
@@ -176,10 +208,11 @@ export function getComparisonSyncUpdate({ config, enabled }) {
 }
 
 export function shouldShowComparisonPlaybackButton({
+  hasComparison = false,
   canPlay = false,
   isPlaying = false,
 }) {
-  return canPlay || isPlaying;
+  return hasComparison || canPlay || isPlaying;
 }
 
 export function shouldKeepComparisonState({
@@ -203,10 +236,56 @@ export function shouldRunComparisonAnimation({
   );
 }
 
+export function shouldStartComparisonAnimation({
+  isComparisonPlaying = false,
+  isComparisonFrame = false,
+  allFramesLoaded = false,
+  isReference = false,
+  syncWithReference = true,
+  alreadyStarted = false,
+}) {
+  return Boolean(
+    shouldRunComparisonAnimation({
+      isComparisonPlaying,
+      isComparisonFrame,
+      allFramesLoaded,
+    }) &&
+      !alreadyStarted &&
+      (!syncWithReference || isReference)
+  );
+}
+
+export function getAnimationFrameState({
+  animationMode = null,
+  isAllPlaying = false,
+  isComparisonPlaying = false,
+  isPlaying = false,
+  forecastTime,
+  frameForecastTime,
+  frameIsPlaying = false,
+}) {
+  const animationActive = Boolean(
+    animationMode || isAllPlaying || isComparisonPlaying
+  );
+  const nextIsPlaying = animationActive ? Boolean(isPlaying) : false;
+
+  return {
+    shouldSync:
+      forecastTime !== frameForecastTime ||
+      nextIsPlaying !== Boolean(frameIsPlaying),
+    isPlaying: nextIsPlaying,
+  };
+}
+
 export function shouldStopComparisonAnimation({
   isComparisonPlaying = false,
   isComparisonFrame = false,
+  animationMode = null,
 }) {
+  if (animationMode && animationMode !== "comparison") {
+    return false;
+  }
+
   return !isComparisonPlaying || !isComparisonFrame;
 }
 

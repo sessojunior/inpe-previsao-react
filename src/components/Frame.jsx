@@ -114,6 +114,7 @@ export default function Frame({ id }) {
     frames,
     quantityFrames: config.quantityFrames,
     comparison: storedComparison,
+    models,
   });
   const comparisonStateAvailable = shouldKeepComparisonState({
     isAligned: comparisonAligned,
@@ -123,9 +124,14 @@ export default function Frame({ id }) {
   const referenceFrame =
     frames.find((item) => item.id === (comparison?.anchorFrameId ?? 1)) ??
     frames[0];
+  const referenceModel = models.find(
+    (item) => item.value === referenceFrame?.model
+  );
   const comparisonStatus = getComparisonFrameStatus({
     frame,
     anchorFrame: referenceFrame,
+    anchorModel: referenceModel,
+    frameModel: model,
     comparison,
   });
   const comparisonToggleFrameIds = getComparisonToggleFrameIds({
@@ -161,6 +167,8 @@ export default function Frame({ id }) {
           quantityFrames: config.quantityFrames,
           comparison,
           anchorFrame: referenceFrame,
+          anchorModel: referenceModel,
+          frameModel: model,
           frameId: id,
         });
 
@@ -174,7 +182,7 @@ export default function Frame({ id }) {
       framesWithImagesLoaded: [],
       isComparisonPlaying: false,
       comparisonFramesWithImagesLoaded: [],
-      comparisonPlaybackSession: false,
+      comparisonPlaybackSession: Boolean(result.comparison?.active),
       comparison: result.comparison,
     });
   }, [
@@ -184,7 +192,9 @@ export default function Frame({ id }) {
     id,
     isComparisonToggleActive,
     isComparisonToggleDisabled,
+    model,
     referenceFrame,
+    referenceModel,
     showComparisonToggle,
     updateLocalConfig,
   ]);

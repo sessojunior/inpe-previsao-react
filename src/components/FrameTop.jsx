@@ -31,11 +31,13 @@ import {
   isAnimationSessionCurrent,
   getComparisonFrameForecastTime,
   getNextComparisonForecastTime,
+  getAnimationFrameState,
   isComparisonFrameSelected,
-  shouldRunComparisonAnimation,
+  shouldStartComparisonAnimation,
   shouldStopComparisonAnimation,
 } from "../lib/comparisonPlayback";
 import { getForecastValidTime } from "../lib/forecastValidTime";
+import { updateComparisonReferenceTime } from "../lib/modelComparison";
 
 export default function FrameTop({
   frame,
@@ -126,10 +128,12 @@ export default function FrameTop({
     frame.id,
     config.comparison
   );
+  const animationModeRef = useRef(null);
   const comparisonPlaybackPaused =
     isComparisonPlaybackFrame &&
     config.comparisonPlaybackSession &&
-    !config.isComparisonPlaying;
+    !config.isComparisonPlaying &&
+    animationModeRef.current === "comparison";
   const [isPlaying, setIsPlaying] = useState(
     Boolean(frame.isPlaying) && !comparisonPlaybackPaused
   );
@@ -139,8 +143,34 @@ export default function FrameTop({
   const updateFrameState = useCallback(
     (updates, options = {}) => {
       updateFrame(frame.id, updates, options);
+
+      if (
+        !updates ||
+        typeof updates !== "object" ||
+        !Object.prototype.hasOwnProperty.call(updates, "forecastTime")
+      ) {
+        return;
+      }
+
+      setConfig((currentConfig) => {
+        const nextComparison = updateComparisonReferenceTime({
+          comparison: currentConfig.comparison,
+          frame,
+          init,
+          forecastTime: updates.forecastTime,
+        });
+
+        if (nextComparison === currentConfig.comparison) {
+          return currentConfig;
+        }
+
+        return {
+          ...currentConfig,
+          comparison: nextComparison,
+        };
+      });
     },
-    [frame.id, updateFrame]
+    [frame, init, setConfig, updateFrame]
   );
 
   const endComparisonPlaybackSession = useCallback(() => {
@@ -228,7 +258,8 @@ export default function FrameTop({
   const animationSessionRef = useRef(0);
   const preloadRequestRef = useRef(0);
   const componentMountedRef = useRef(true);
-  const [timer, setTimer] = useState(0);
+  const allAnimationStartedRef = useRef(false);
+  const comparisonAnimationStartedRef = useRef(false);
 
   const clearAnimationInterval = useCallback(() => {
     if (animationIntervalRef.current !== null) {
@@ -259,13 +290,33 @@ export default function FrameTop({
   }, [hours, urlImage]);
 
   useEffect(() => {
-    if (timer > 0 || isPlaying !== Boolean(frame.isPlaying)) {
-      updateFrameState(
-        { forecastTime, isPlaying },
-        { persist: false, syncUrl: false }
-      );
+    const nextFrameState = getAnimationFrameState({
+      animationMode: animationModeRef.current,
+      isAllPlaying: config.isAllPlaying,
+      isComparisonPlaying: config.isComparisonPlaying,
+      isPlaying,
+      forecastTime,
+      frameForecastTime: frame.forecastTime,
+      frameIsPlaying: frame.isPlaying,
+    });
+
+    if (!nextFrameState.shouldSync) {
+      return;
     }
-  }, [forecastTime, frame.isPlaying, isPlaying, timer, updateFrameState]);
+
+    updateFrameState(
+      { forecastTime, isPlaying: nextFrameState.isPlaying },
+      { persist: false, syncUrl: false }
+    );
+  }, [
+    config.isAllPlaying,
+    config.isComparisonPlaying,
+    forecastTime,
+    frame.forecastTime,
+    frame.isPlaying,
+    isPlaying,
+    updateFrameState,
+  ]);
 
   const saveImagesInCache = useCallback(
     (imageUrls) =>
@@ -369,15 +420,15 @@ export default function FrameTop({
   ]);
 
   const startAnimation = useCallback(
-    (resetToStart = false) => {
+    (animationMode = "individual", resetToStart = false) => {
       if (!componentMountedRef.current || hours.length === 0) {
         return;
       }
 
       clearAnimationInterval();
       const sessionId = getNextAnimationSession();
+      animationModeRef.current = animationMode;
       if (resetToStart) {
-        setTimer(0);
         setForecastTime(periodStart);
       }
       setIsPlaying(true);
@@ -392,11 +443,10 @@ export default function FrameTop({
           return;
         }
 
-        setTimer((prev) => prev + 1);
         setForecastTime((prev) => {
           if (
+            animationMode === "comparison" &&
             comparisonSyncWithReference &&
-            config.isComparisonPlaying &&
             isComparisonPlaybackFrame &&
             isComparisonReferenceFrame
           ) {
@@ -424,7 +474,6 @@ export default function FrameTop({
       clearAnimationInterval,
       comparisonSyncWithReference,
       config.comparison,
-      config.isComparisonPlaying,
       config.quantityFrames,
       frames,
       getNextAnimationSession,
@@ -439,6 +488,7 @@ export default function FrameTop({
   const stopAnimation = useCallback(() => {
     getNextAnimationSession();
     clearAnimationInterval();
+    animationModeRef.current = null;
     setIsPlaying(false);
   }, [clearAnimationInterval, getNextAnimationSession]);
 
@@ -451,12 +501,12 @@ export default function FrameTop({
       framesWithImagesLoaded: [],
       isComparisonPlaying: false,
       comparisonFramesWithImagesLoaded: [],
+      comparisonPlaybackSession: false,
     });
   }, [config, stopAnimation, updateFrameState, updateLocalConfig]);
 
   const resetTimer = useCallback(
     (time = null) => {
-      setTimer(0);
       pauseTimer();
       setForecastTime(time ?? forecastTime);
       setIsPlaying(false);
@@ -464,7 +514,22 @@ export default function FrameTop({
     [forecastTime, pauseTimer]
   );
 
+  const leaveComparisonPlayback = useCallback(() => {
+    if (!config.isComparisonPlaying && !config.comparisonPlaybackSession) {
+      return;
+    }
+
+    updateLocalConfig({
+      ...config,
+      isComparisonPlaying: false,
+      comparisonFramesWithImagesLoaded: [],
+      comparisonPlaybackSession: false,
+    });
+  }, [config, updateLocalConfig]);
+
   const startTimer = useCallback(async () => {
+    stopAnimation();
+    leaveComparisonPlayback();
     toast.warn(
       `Aguarde o carregamento das imagens do quadro ${frame.id} para iniciar a animação!`
     );
@@ -483,12 +548,20 @@ export default function FrameTop({
     toast.success(
       `As imagens de animação do quadro ${frame.id} foram carregadas com sucesso!`
     );
-    startAnimation();
-  }, [frame.id, preloadImages, startAnimation]);
+    startAnimation("individual");
+  }, [
+    frame.id,
+    leaveComparisonPlayback,
+    preloadImages,
+    startAnimation,
+    stopAnimation,
+  ]);
 
   useEffect(() => {
     if (!config.isAllPlaying) {
-      stopAnimation();
+      if (animationModeRef.current === "all") {
+        stopAnimation();
+      }
       return undefined;
     }
 
@@ -523,9 +596,19 @@ export default function FrameTop({
       shouldStopComparisonAnimation({
         isComparisonPlaying: config.isComparisonPlaying,
         isComparisonFrame,
+        animationMode: animationModeRef.current,
       })
     ) {
-      stopAnimation();
+      if (animationModeRef.current === "comparison") {
+        stopAnimation();
+      }
+      return undefined;
+    }
+
+    if (
+      !config.isComparisonPlaying &&
+      animationModeRef.current !== "comparison"
+    ) {
       return undefined;
     }
 
@@ -567,10 +650,17 @@ export default function FrameTop({
       config.framesWithImagesLoaded.includes(frame.id);
 
     if (!config.isAllPlaying || !allFramesLoaded) {
+      allAnimationStartedRef.current = false;
       return;
     }
 
-    startAnimation(true);
+    if (allAnimationStartedRef.current) {
+      return;
+    }
+
+    allAnimationStartedRef.current = true;
+
+    startAnimation("all", true);
     toast.success(
       "Todas as imagens de animação dos quadros foram carregadas com sucesso!",
       { toastId: "allFramesLoaded" }
@@ -597,23 +687,40 @@ export default function FrameTop({
         config.comparisonFramesWithImagesLoaded.includes(frameId)
       );
 
-    if (!shouldRunComparisonAnimation({
+    const shouldStart = shouldStartComparisonAnimation({
       isComparisonPlaying: config.isComparisonPlaying,
       isComparisonFrame,
       allFramesLoaded: allComparisonFramesLoaded,
-    })) {
+      isReference: isComparisonReferenceFrame,
+      syncWithReference: config.comparisonSyncWithReference !== false,
+      alreadyStarted: comparisonAnimationStartedRef.current,
+    });
+
+    if (!shouldStart) {
+      if (
+        config.isComparisonPlaying &&
+        isComparisonFrame &&
+        allComparisonFramesLoaded &&
+        config.comparisonSyncWithReference !== false &&
+        !isComparisonReferenceFrame
+      ) {
+        setIsPlaying(true);
+        return;
+      }
+
+      if (
+        !config.isComparisonPlaying ||
+        !isComparisonFrame ||
+        !allComparisonFramesLoaded
+      ) {
+        comparisonAnimationStartedRef.current = false;
+      }
       return;
     }
 
-    if (
-      config.comparisonSyncWithReference !== false &&
-      !isComparisonReferenceFrame
-    ) {
-      setIsPlaying(true);
-      return;
-    }
+    comparisonAnimationStartedRef.current = true;
 
-    startAnimation();
+    startAnimation("comparison");
     toast.success(
       "Todas as imagens da comparação foram carregadas com sucesso!",
       { toastId: "comparisonFramesLoaded" }

@@ -33,6 +33,14 @@ const comparisonIndicatorSource = fs.readFileSync(
   new URL("../src/components/ComparisonIndicator.jsx", import.meta.url),
   "utf8"
 );
+const frameComponentSource = fs.readFileSync(
+  new URL("../src/components/Frame.jsx", import.meta.url),
+  "utf8"
+);
+const visibleRowsSource = topBarSource.slice(
+  topBarSource.indexOf("{visibleFrameEntries.map"),
+  topBarSource.indexOf("</div>\n            )}", topBarSource.indexOf("{visibleFrameEntries.map"))
+);
 
 test("identifies every frame that participates in an active comparison", () => {
   const comparison = {
@@ -115,6 +123,111 @@ test("keeps an active comparison session when removing one compared frame", () =
 
   assert.match(
     removeComparisonSource,
+    /comparisonPlaybackSession:\s*Boolean\(result\.comparison\?\.active\)/
+  );
+});
+
+test("uses a check action to select the comparison reference and no remove action on it", () => {
+  assert.match(topBarSource, /setComparisonReference/);
+  assert.match(visibleRowsSource, /FaCheck/);
+  assert.match(visibleRowsSource, /handleSetComparisonReference/);
+  assert.match(visibleRowsSource, /status\.kind === "compared"/);
+  assert.match(visibleRowsSource, /status\.kind === "compatible"/);
+  assert.match(
+    visibleRowsSource,
+    /entry\.status\.kind === "compared" \|\|\s+entry\.status\.kind === "compatible"/
+  );
+  assert.doesNotMatch(visibleRowsSource, /disabled=\{entry\.status\.kind === "reference"\}/);
+  assert.ok(
+    visibleRowsSource.indexOf("handleSetComparisonReference(entry)") <
+      visibleRowsSource.indexOf("handleIncludeVisibleFrame(entry)")
+  );
+});
+
+test("keeps the current reference check visible and marked in the frame list", () => {
+  assert.match(visibleRowsSource, /entry\.status\.kind === "reference"/);
+  assert.match(visibleRowsSource, /Quadro de referência atual/);
+  assert.match(visibleRowsSource, /aria-pressed="true"/);
+  assert.match(topBarSource, /bg-transparent text-blue-700/);
+  assert.match(
+    visibleRowsSource,
+    /entry\.status\.kind === "reference"\s*\?\s*""\s*:\s*"transition-opacity/
+  );
+  assert.match(topBarSource, /const classActionButtonActive =/);
+  assert.match(topBarSource, /className=\{classActionButtonActive\}/);
+  assert.match(visibleRowsSource, /FaCheck className="size-4"/);
+});
+
+test("uses model schedules when activating comparison on a visible frame", () => {
+  assert.match(frameComponentSource, /const referenceModel = models\.find/);
+  assert.match(frameComponentSource, /anchorModel: referenceModel/);
+  assert.match(frameComponentSource, /frameModel: model/);
+  assert.match(
+    frameComponentSource,
+    /comparisonPlaybackSession:\s*Boolean\(result\.comparison\?\.active\)/
+  );
+});
+
+test("keeps the comparison playback action available after the target hour changes", () => {
+  assert.match(topBarSource, /hasComparison:/);
+  assert.match(topBarSource, /disabled=\{comparisonPlaybackDisabled\}/);
+  assert.match(topBarSource, /comparisonPlaybackDisabled/);
+});
+
+test("keeps comparison playback visible from the stored selection while paused", () => {
+  assert.match(
+    topBarSource,
+    /storedComparison\?\.active && storedComparison\.frameIds\?\.length >= 2/
+  );
+});
+
+test("updates the comparison target from the reference frame time change", () => {
+  assert.match(frameTopSource, /updateComparisonReferenceTime/);
+  assert.match(frameTopSource, /forecastTime: updates\.forecastTime/);
+  assert.match(frameTopSource, /setConfig\(\(currentConfig\) =>/);
+});
+
+test("does not recreate animation intervals on every frame update", () => {
+  assert.match(frameTopSource, /const comparisonAnimationStartedRef = useRef\(false\)/);
+  assert.match(frameTopSource, /const allAnimationStartedRef = useRef\(false\)/);
+  assert.match(frameTopSource, /alreadyStarted: comparisonAnimationStartedRef\.current/);
+});
+
+test("keeps individual playback isolated from comparison playback state", () => {
+  assert.match(frameTopSource, /const animationModeRef = useRef\(null\)/);
+  assert.match(frameTopSource, /animationModeRef\.current = animationMode/);
+  assert.match(frameTopSource, /animationMode: animationModeRef\.current/);
+  assert.match(frameTopSource, /startAnimation\("individual"/);
+});
+
+test("synchronizes frame playback only when the mode or forecast actually changed", () => {
+  assert.match(frameTopSource, /getAnimationFrameState/);
+  assert.doesNotMatch(frameTopSource, /if \(timer > 0 \|\| isPlaying/);
+  assert.match(frameTopSource, /frame\.forecastTime/);
+});
+
+test("shows comparison row actions on desktop hover and keeps them visible on mobile", () => {
+  assert.match(visibleRowsSource, /className="group flex items-center justify-between/);
+  assert.match(
+    visibleRowsSource,
+    /md:opacity-0 md:pointer-events-none md:group-hover:opacity-100/
+  );
+  assert.match(visibleRowsSource, /md:group-focus-within:opacity-100/);
+  assert.match(topBarSource, /className="group flex w-full items-center justify-between/);
+  assert.match(
+    topBarSource,
+    /md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100/
+  );
+});
+
+test("keeps a newly included compatible frame when its selected hour differs", () => {
+  const includeVisibleSource = topBarSource.slice(
+    topBarSource.indexOf("const handleIncludeVisibleFrame"),
+    topBarSource.indexOf("const handleRemoveComparison")
+  );
+
+  assert.match(
+    includeVisibleSource,
     /comparisonPlaybackSession:\s*Boolean\(result\.comparison\?\.active\)/
   );
 });
@@ -239,7 +352,7 @@ test("starts and resumes comparison from the selected forecast time", () => {
 
   assert.match(
     comparisonPlaybackEffect,
-    /startAnimation\(\);/
+    /startAnimation\("comparison"\);/
   );
   assert.doesNotMatch(
     comparisonPlaybackEffect,

@@ -22,6 +22,41 @@ function formatForecastTime(value) {
 
 export { getForecastValidTime };
 
+export function updateComparisonReferenceTime({
+  comparison,
+  frame,
+  init,
+  forecastTime,
+}) {
+  if (
+    !comparison?.active ||
+    !frame ||
+    !Array.isArray(comparison.frameIds) ||
+    comparison.frameIds.length < 2 ||
+    !comparison.frameIds.includes(frame.id)
+  ) {
+    return comparison;
+  }
+
+  const anchorFrameId = comparison.anchorFrameId ?? comparison.frameIds[0];
+  if (frame.id !== anchorFrameId) {
+    return comparison;
+  }
+
+  const validTime = getForecastValidTime(
+    init ?? frame.init,
+    forecastTime
+  );
+  if (!validTime || validTime === comparison.validTime) {
+    return comparison;
+  }
+
+  return {
+    ...comparison,
+    validTime,
+  };
+}
+
 function getForecastSteps(model, product, init) {
   const { periodStart, periodEnd, periodHours } = getForecastPeriod(
     model,
@@ -48,6 +83,30 @@ function getForecastSteps(model, product, init) {
   }
 
   return steps;
+}
+
+function hasCompatibleValidTime({
+  anchorFrame,
+  anchorModel,
+  frame,
+  frameModel,
+}) {
+  const anchorProduct = findProduct(anchorModel, anchorFrame?.product);
+  const frameProduct = findProduct(frameModel, frame?.product);
+  if (!anchorProduct || !frameProduct) {
+    return false;
+  }
+
+  const anchorValidTimes = new Set(
+    getForecastSteps(anchorModel, anchorProduct, anchorFrame?.init).map(
+      (forecastTime) => getForecastValidTime(anchorFrame?.init, forecastTime)
+    )
+  );
+
+  return getForecastSteps(frameModel, frameProduct, frame?.init).some(
+    (forecastTime) =>
+      anchorValidTimes.has(getForecastValidTime(frame?.init, forecastTime))
+  );
 }
 
 export function getComparisonTargetFrameId(
@@ -117,7 +176,9 @@ export function findComparisonCandidate({
 
   const comparableMatches =
     candidateModel.value === anchorModel.value
-      ? matches.filter((match) => match.init !== anchorFrame.init)
+      ? matches.filter(
+          (match) => match.init.localeCompare(anchorFrame.init) < 0
+        )
       : matches;
   const match = comparableMatches[0];
   if (!match) {
@@ -141,7 +202,12 @@ export function findComparisonCandidate({
   };
 }
 
-export function isComparisonAligned({ frames, quantityFrames, comparison }) {
+export function isComparisonAligned({
+  frames,
+  quantityFrames,
+  comparison,
+  models,
+}) {
   if (
     !comparison?.active ||
     !comparison.validTime ||
@@ -163,17 +229,59 @@ export function isComparisonAligned({ frames, quantityFrames, comparison }) {
     return false;
   }
 
-  return comparisonFrames.every(
-    (frame) =>
-      frame.product === comparison.product &&
-      frame.region === comparison.region &&
-      (frame.city ?? null) === (comparison.city ?? null) &&
-      getForecastValidTime(frame.init, frame.forecastTime) ===
-        comparison.validTime
+  const anchorFrameId = comparison.anchorFrameId ?? comparison.frameIds[0];
+  const anchorFrame = comparisonFrames.find(
+    (frame) => frame.id === anchorFrameId
   );
+  if (!anchorFrame) {
+    return false;
+  }
+
+  const anchorModel = models?.find(
+    (model) => model.value === anchorFrame.model
+  );
+  const hasModelSchedules = Boolean(anchorModel && Array.isArray(models));
+
+  return comparisonFrames.every((frame) => {
+    if (
+      frame.product !== comparison.product ||
+      frame.region !== comparison.region ||
+      (frame.city ?? null) !== (comparison.city ?? null)
+    ) {
+      return false;
+    }
+
+    if (frame.id === anchorFrameId) {
+      return (
+        getForecastValidTime(frame.init, frame.forecastTime) ===
+        comparison.validTime
+      );
+    }
+
+    const frameModel = models?.find((model) => model.value === frame.model);
+    if (hasModelSchedules && frameModel) {
+      return hasCompatibleValidTime({
+        anchorFrame,
+        anchorModel,
+        frame,
+        frameModel,
+      });
+    }
+
+    return (
+      getForecastValidTime(frame.init, frame.forecastTime) ===
+      comparison.validTime
+    );
+  });
 }
 
-export function getComparisonFrameStatus({ frame, anchorFrame, comparison }) {
+export function getComparisonFrameStatus({
+  frame,
+  anchorFrame,
+  anchorModel,
+  frameModel,
+  comparison,
+}) {
   if (!frame || !anchorFrame) {
     return { kind: "outside", reason: "missing" };
   }
@@ -203,7 +311,20 @@ export function getComparisonFrameStatus({ frame, anchorFrame, comparison }) {
     anchorFrame.init,
     anchorFrame.forecastTime
   );
-  if (!frameValidTime || !anchorValidTime || frameValidTime !== anchorValidTime) {
+  const hasModelSchedule = Boolean(anchorModel && frameModel);
+  const hasCompatibleTime = hasModelSchedule
+    ? hasCompatibleValidTime({
+        anchorFrame,
+        anchorModel,
+        frame,
+        frameModel,
+      })
+    : Boolean(
+        frameValidTime &&
+          anchorValidTime &&
+          frameValidTime === anchorValidTime
+      );
+  if (!hasCompatibleTime) {
     return { kind: "outside", reason: "valid-time" };
   }
 
@@ -215,6 +336,8 @@ export function addFrameToComparison({
   quantityFrames,
   comparison,
   anchorFrame,
+  anchorModel,
+  frameModel,
   frameId,
 }) {
   if (
@@ -232,8 +355,13 @@ export function addFrameToComparison({
   if (
     !frame ||
     frame.id > quantityFrames ||
-    getComparisonFrameStatus({ frame, anchorFrame, comparison }).kind !==
-      "compatible"
+    getComparisonFrameStatus({
+      frame,
+      anchorFrame,
+      anchorModel,
+      frameModel,
+      comparison,
+    }).kind !== "compatible"
   ) {
     return null;
   }
@@ -270,6 +398,101 @@ export function addFrameToComparison({
       region: anchorFrame.region,
       city: anchorFrame.city ?? null,
     },
+  };
+}
+
+export function setComparisonReference({ frames, comparison, frameId }) {
+  if (
+    !Array.isArray(frames) ||
+    !comparison?.active ||
+    !Array.isArray(comparison.frameIds) ||
+    comparison.frameIds.length < 2 ||
+    !Number.isInteger(frameId) ||
+    !comparison.frameIds.includes(frameId)
+  ) {
+    return null;
+  }
+
+  const currentAnchorFrameId =
+    comparison.anchorFrameId ?? comparison.frameIds[0];
+  if (frameId === currentAnchorFrameId) {
+    return { frames, comparison };
+  }
+
+  const nextAnchorFrame = frames.find((frame) => frame.id === frameId);
+  if (!nextAnchorFrame) {
+    return null;
+  }
+
+  const nextFrameIds = [
+    frameId,
+    ...comparison.frameIds.filter((id) => id !== frameId),
+  ];
+  const nextAddedFrameIds = (
+    Array.isArray(comparison.addedFrameIds)
+      ? comparison.addedFrameIds
+      : nextFrameIds
+  ).filter((id) => nextFrameIds.includes(id) && id !== frameId);
+
+  return {
+    frames,
+    comparison: {
+      ...comparison,
+      anchorFrameId: frameId,
+      frameIds: nextFrameIds,
+      addedFrameIds: nextAddedFrameIds,
+      validTime:
+        getForecastValidTime(
+          nextAnchorFrame.init,
+          nextAnchorFrame.forecastTime
+        ) ?? comparison.validTime,
+      product: nextAnchorFrame.product ?? comparison.product,
+      region: nextAnchorFrame.region ?? comparison.region,
+      city: nextAnchorFrame.city ?? comparison.city,
+    },
+  };
+}
+
+export function addFrameToComparisonAsReference({
+  frames,
+  quantityFrames,
+  comparison,
+  anchorFrame,
+  anchorModel,
+  frameModel,
+  frameId,
+}) {
+  const nextComparison = comparison?.active &&
+    comparison.frameIds?.includes(frameId)
+    ? { frames, quantityFrames, comparison }
+    : addFrameToComparison({
+        frames,
+        quantityFrames,
+        comparison,
+        anchorFrame,
+        anchorModel,
+        frameModel,
+        frameId,
+      });
+
+  if (!nextComparison) {
+    return null;
+  }
+
+  const result = setComparisonReference({
+    frames: nextComparison.frames,
+    comparison: nextComparison.comparison,
+    frameId,
+  });
+
+  if (!result) {
+    return null;
+  }
+
+  return {
+    frames: result.frames,
+    quantityFrames: nextComparison.quantityFrames,
+    comparison: result.comparison,
   };
 }
 

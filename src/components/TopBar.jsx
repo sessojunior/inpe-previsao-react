@@ -6,6 +6,7 @@ import {
   FaPause,
   FaPlay,
   FaPlus,
+  FaCheck,
   FaTrashAlt,
 } from "react-icons/fa";
 import { toast } from "react-toastify";
@@ -14,12 +15,14 @@ import { ConfigContext } from "../contexts/config-context";
 import { createForecastDatesQuery } from "../lib/forecastQueries";
 import {
   addFrameToComparison,
+  addFrameToComparisonAsReference,
   findComparisonCandidate,
   getComparisonTargetFrameId,
   getComparisonFrameStatus,
   getForecastValidTime,
   isComparisonAligned,
   removeFrameFromComparison,
+  setComparisonReference,
 } from "../lib/modelComparison";
 import { findProduct } from "../lib/frameSelection";
 import {
@@ -123,6 +126,8 @@ export default function TopBar() {
   const classIcon = "size-5 shrink-0";
   const classActionButton =
     "inline-flex size-8 shrink-0 items-center justify-center rounded-full transition-colors focus:outline-none focus:ring-2 focus:ring-blue-500";
+  const classActionButtonActive =
+    "inline-flex size-8 shrink-0 items-center justify-center rounded-full bg-transparent text-blue-700 transition-colors cursor-default focus:outline-none focus:ring-2 focus:ring-blue-500";
   const visibleFrames = frames.slice(0, config.quantityFrames);
   const storedComparison = config.comparison?.active
     ? config.comparison
@@ -131,6 +136,7 @@ export default function TopBar() {
     frames,
     quantityFrames: config.quantityFrames,
     comparison: storedComparison,
+    models,
   });
   const comparisonStateAvailable = shouldKeepComparisonState({
     isAligned: comparisonAligned,
@@ -205,13 +211,18 @@ export default function TopBar() {
     frames,
     quantityFrames: config.quantityFrames,
     comparison,
+    models,
   });
   const isComparisonPlaying =
     getComparisonPlaybackButtonMode(config) === "pause";
+  const hasActiveComparison = Boolean(storedComparison?.active && storedComparison.frameIds?.length >= 2);
   const showComparisonPlaybackButton = shouldShowComparisonPlaybackButton({
+    hasComparison: hasActiveComparison,
     canPlay: canPlayComparison,
     isPlaying: isComparisonPlaying,
   });
+  const comparisonPlaybackDisabled =
+    hasActiveComparison && !canPlayComparison && !isComparisonPlaying;
 
   const visibleFrameEntries = useMemo(
     () =>
@@ -221,12 +232,14 @@ export default function TopBar() {
         const status = getComparisonFrameStatus({
           frame,
           anchorFrame: referenceFrame,
+          anchorModel,
+          frameModel: model,
           comparison,
         });
 
         return { frame, model, product, status };
       }),
-    [comparison, models, referenceFrame, visibleFrames]
+    [anchorModel, comparison, models, referenceFrame, visibleFrames]
   );
 
   const comparisonItems = useMemo(() => {
@@ -362,6 +375,8 @@ export default function TopBar() {
       quantityFrames: config.quantityFrames,
       comparison,
       anchorFrame: referenceFrame,
+      anchorModel,
+      frameModel: entry.model,
       frameId: entry.frame.id,
     });
 
@@ -375,7 +390,7 @@ export default function TopBar() {
       comparison: result.comparison,
       isComparisonPlaying: false,
       comparisonFramesWithImagesLoaded: [],
-      comparisonPlaybackSession: false,
+      comparisonPlaybackSession: Boolean(result.comparison?.active),
     });
     toast.success(`${entry.model.label} incluído na comparação.`);
   };
@@ -403,6 +418,41 @@ export default function TopBar() {
       comparisonPlaybackSession: Boolean(result.comparison?.active),
     });
     toast.success(`${entry.model.label} removido da comparação.`);
+  };
+
+  const handleSetComparisonReference = (entry) => {
+    const result =
+      entry.status.kind === "compatible"
+        ? addFrameToComparisonAsReference({
+            frames,
+            quantityFrames: config.quantityFrames,
+            comparison,
+            anchorFrame: referenceFrame,
+            anchorModel,
+            frameModel: entry.model,
+            frameId: entry.frame.id,
+          })
+        : setComparisonReference({
+            frames,
+            comparison,
+            frameId: entry.frame.id,
+          });
+
+    if (!result) {
+      toast.warn("Não foi possível definir este quadro como referência.");
+      return;
+    }
+
+    updateLocalConfig({
+      ...config,
+      isAllPlaying: false,
+      framesWithImagesLoaded: [],
+      comparison: result.comparison,
+      isComparisonPlaying: false,
+      comparisonFramesWithImagesLoaded: [],
+      comparisonPlaybackSession: Boolean(result.comparison?.active),
+    });
+    toast.success(`${entry.model.label} agora é o quadro de referência.`);
   };
 
   const handleExitComparison = () => {
@@ -463,7 +513,9 @@ export default function TopBar() {
         {showComparisonPlaybackButton && (
           <button
             type="button"
-            className={isComparisonPlaying ? classButtonActive : classButton}
+            className={`${isComparisonPlaying ? classButtonActive : classButton} disabled:cursor-not-allowed disabled:opacity-50`}
+            disabled={comparisonPlaybackDisabled}
+            aria-disabled={comparisonPlaybackDisabled}
             onClick={
               isComparisonPlaying
                 ? pauseComparisonTimer
@@ -593,7 +645,7 @@ export default function TopBar() {
                   {visibleFrameEntries.map((entry) => (
                     <div
                       key={entry.frame.id}
-                      className="flex items-center justify-between rounded-md bg-gray-50 px-2 py-2"
+                      className="group flex items-center justify-between rounded-md bg-gray-50 px-2 py-2"
                     >
                       <span className="min-w-0">
                         <span className="block truncate text-xs font-bold">
@@ -611,7 +663,37 @@ export default function TopBar() {
                           {getFrameStatusLabel(entry.status)}
                         </span>
                       </span>
-                      <div className="ml-2 flex shrink-0 items-center gap-1">
+                      <div
+                        className={`ml-2 flex shrink-0 items-center gap-1 ${
+                          entry.status.kind === "reference"
+                            ? ""
+                            : "transition-opacity md:opacity-0 md:pointer-events-none md:group-hover:opacity-100 md:group-hover:pointer-events-auto md:group-focus-within:opacity-100 md:group-focus-within:pointer-events-auto"
+                        }`}
+                      >
+                        {entry.status.kind === "reference" && (
+                          <button
+                            type="button"
+                            disabled
+                            aria-pressed="true"
+                            aria-label="Quadro de referência atual"
+                            title="Quadro de referência atual"
+                            className={classActionButtonActive}
+                          >
+                            <FaCheck className="size-4" aria-hidden="true" />
+                          </button>
+                        )}
+                        {(entry.status.kind === "compared" ||
+                          entry.status.kind === "compatible") && (
+                          <button
+                            type="button"
+                            className={`${classActionButton} text-blue-700 hover:bg-blue-100`}
+                            onClick={() => handleSetComparisonReference(entry)}
+                            aria-label={`Tornar ${entry.model.label} o quadro de referência`}
+                            title={`Tornar ${entry.model.label} o quadro de referência`}
+                          >
+                            <FaCheck className="size-4" aria-hidden="true" />
+                          </button>
+                        )}
                         {entry.status.kind === "compatible" && (
                           <button
                             type="button"
@@ -623,9 +705,7 @@ export default function TopBar() {
                             <FaPlus className="size-4" aria-hidden="true" />
                           </button>
                         )}
-                        {comparison &&
-                          (entry.status.kind === "reference" ||
-                          entry.status.kind === "compared") && (
+                        {comparison && entry.status.kind === "compared" && (
                           <button
                             type="button"
                             className={`${classActionButton} text-red-700 hover:bg-red-100`}
@@ -687,7 +767,7 @@ export default function TopBar() {
                 <button
                   key={candidate.model.value}
                   type="button"
-                  className="flex w-full items-center justify-between rounded-md p-3 text-left hover:bg-blue-50 disabled:cursor-not-allowed disabled:opacity-50"
+                  className="group flex w-full items-center justify-between rounded-md p-3 text-left hover:bg-blue-50 disabled:cursor-not-allowed disabled:opacity-50"
                   onClick={() => handleAddComparison(candidate)}
                   aria-label={`Adicionar ${candidate.model.label} à comparação`}
                 >
@@ -701,7 +781,7 @@ export default function TopBar() {
                     </span>
                   </span>
                   <span
-                    className="ml-3 inline-flex size-8 shrink-0 items-center justify-center rounded-full text-blue-700 transition-colors hover:bg-blue-100"
+                    className="ml-3 inline-flex size-8 shrink-0 items-center justify-center rounded-full text-blue-700 transition-opacity hover:bg-blue-100 md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100"
                     title={`Adicionar ${candidate.model.label} à comparação`}
                     aria-hidden="true"
                   >
