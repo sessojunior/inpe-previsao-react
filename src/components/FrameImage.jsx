@@ -1,8 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { FaDownload, FaTimes } from "react-icons/fa";
 
 import ImageNotFound from "../assets/not-found.png";
 import FrameCharts from "./FrameCharts";
+import ComparisonIndicator from "./ComparisonIndicator";
 import { getForecastPeriod } from "../lib/frameSelection";
+import { getComparisonIndicatorRightOffset } from "../lib/frameVisualState";
 
 const MAX_IMAGE_RETRIES = 3;
 const RETRY_DELAYS_MS = [1500, 3000, 6000];
@@ -14,7 +17,15 @@ export default function FrameImage({
   model,
   dates,
   loadingImages,
+  downloadImageUrl,
   setDownloadImageUrl,
+  showComparisonToggle,
+  isComparisonActive,
+  isComparisonToggleDisabled,
+  isComparisonReference,
+  onToggleComparison,
+  canCloseFrame,
+  onCloseFrame,
 }) {
   const [loading, setLoading] = useState(false);
 
@@ -34,12 +45,17 @@ export default function FrameImage({
   const backgroundTimerRef = useRef(null);
   const mountedRef = useRef(true);
   const imageRequestRef = useRef(0);
+  const transitionTimerRef = useRef(null);
+  const transitionRequestRef = useRef(0);
 
   useEffect(() => {
     mountedRef.current = true;
 
     return () => {
       mountedRef.current = false;
+      if (transitionTimerRef.current) {
+        clearTimeout(transitionTimerRef.current);
+      }
     };
   }, []);
 
@@ -201,6 +217,121 @@ export default function FrameImage({
     ? `${urlImage}?retry=${attempt}`
     : urlImage;
 
+  const displayedImageRef = useRef(imageSrc);
+  const [displayedImageSrc, setDisplayedImageSrc] = useState(imageSrc);
+  const [transitionImageSrc, setTransitionImageSrc] = useState(null);
+  const [transitionImageLoaded, setTransitionImageLoaded] = useState(false);
+
+  useEffect(() => {
+    if (!imageSrc || imageSrc === displayedImageRef.current) {
+      return undefined;
+    }
+
+    transitionRequestRef.current += 1;
+    const requestId = transitionRequestRef.current;
+
+    if (!isFramePlaying || failed) {
+      displayedImageRef.current = imageSrc;
+      setDisplayedImageSrc(imageSrc);
+      setTransitionImageSrc(null);
+      setTransitionImageLoaded(false);
+      return undefined;
+    }
+
+    setTransitionImageSrc(imageSrc);
+    setTransitionImageLoaded(false);
+
+    return () => {
+      if (transitionRequestRef.current === requestId && transitionTimerRef.current) {
+        clearTimeout(transitionTimerRef.current);
+        transitionTimerRef.current = null;
+      }
+    };
+  }, [failed, imageSrc, isFramePlaying]);
+
+  const onTransitionImageLoad = useCallback(() => {
+    if (!transitionImageSrc) {
+      return;
+    }
+
+    setTransitionImageLoaded(true);
+    if (transitionTimerRef.current) {
+      clearTimeout(transitionTimerRef.current);
+    }
+
+    const requestId = transitionRequestRef.current;
+    const nextImageSrc = transitionImageSrc;
+    transitionTimerRef.current = setTimeout(() => {
+      if (
+        !mountedRef.current ||
+        requestId !== transitionRequestRef.current
+      ) {
+        return;
+      }
+
+      displayedImageRef.current = nextImageSrc;
+      setDisplayedImageSrc(nextImageSrc);
+      setTransitionImageSrc(null);
+      setTransitionImageLoaded(false);
+      transitionTimerRef.current = null;
+    }, 180);
+  }, [transitionImageSrc]);
+
+  const downloadAction = !isChart && downloadImageUrl ? (
+    <a
+      href={downloadImageUrl}
+      download="imagem-de-previsao.png"
+      target="_blank"
+      rel="noreferrer"
+      className={`frame-image-control frame-image-download border-0 p-0 focus:outline-none focus:ring-2 focus:ring-blue-500 ${
+        showComparisonToggle ? "frame-image-download-below-comparison" : ""
+      }`}
+      style={{
+        "--comparison-indicator-right": `${getComparisonIndicatorRightOffset(
+          36,
+          32
+        )}px`,
+        "--comparison-indicator-right-md": `${getComparisonIndicatorRightOffset(
+          38,
+          32
+        )}px`,
+      }}
+      aria-label="Abrir a imagem em uma nova aba para fazer o download"
+      title="Abrir a imagem em uma nova aba para fazer o download"
+    >
+      <FaDownload className="size-4" aria-hidden="true" />
+    </a>
+  ) : null;
+
+  const closeFrameAction = canCloseFrame ? (
+    <button
+      type="button"
+      className={`frame-image-control frame-image-close border-0 p-0 focus:outline-none focus:ring-2 focus:ring-red-500 ${
+        showComparisonToggle && downloadAction
+          ? "frame-image-close-below-comparison"
+          : ""
+      }`}
+      style={{
+        "--comparison-indicator-right": `${getComparisonIndicatorRightOffset(
+          36,
+          32
+        )}px`,
+        "--comparison-indicator-right-md": `${getComparisonIndicatorRightOffset(
+          38,
+          32
+        )}px`,
+      }}
+      aria-label="Fechar este quadro da visualização"
+      title="Fechar este quadro da visualização"
+      onClick={(event) => {
+        event.stopPropagation();
+        onCloseFrame?.();
+      }}
+    >
+      <FaTimes className="size-4" aria-hidden="true" />
+    </button>
+  ) : null;
+
   useEffect(() => {
     const requestId = imageRequestRef.current + 1;
     imageRequestRef.current = requestId;
@@ -264,19 +395,40 @@ export default function FrameImage({
 
   // Se é um meteograma, mostrar o gráfico
   if (isChart) {
-    // console.log("frame.city", frame.city);
     return (
-      <FrameCharts
-        date={{ year, month, day, turn }}
-        cityId={frame.city}
-        urlCharts={model.urlCharts}
-        urlCsv={model.urlCsv}
-      />
+      <div className="relative">
+        <FrameCharts
+          date={{ year, month, day, turn }}
+          cityId={frame.city}
+          urlCharts={model.urlCharts}
+          urlCsv={model.urlCsv}
+        />
+        {showComparisonToggle && (
+          <ComparisonIndicator
+            isActive={isComparisonActive}
+            disabled={isComparisonToggleDisabled}
+            isReference={isComparisonReference}
+            onToggle={onToggleComparison}
+          />
+        )}
+        {downloadAction}
+        {closeFrameAction}
+      </div>
     );
   } else {
     return (
       <div className="w-full">
         <div className="flex justify-center items-center relative min-h-96">
+          {showComparisonToggle && (
+            <ComparisonIndicator
+              isActive={isComparisonActive}
+              disabled={isComparisonToggleDisabled}
+              isReference={isComparisonReference}
+              onToggle={onToggleComparison}
+            />
+          )}
+          {downloadAction}
+          {closeFrameAction}
           {frame?.forecastTime !== null &&
             (loadingImages || loading || retrying) && (
             <span
@@ -305,15 +457,31 @@ export default function FrameImage({
               </svg>
             </span>
           )}
-          <img
-            src={imageSrc}
-            onLoad={() => setRetrying(false)}
-            onError={failed ? undefined : handleImageError}
-            alt={altImage}
-            className={`rounded-md mt-4 max-w-full ${
-              retrying ? "opacity-0" : ""
-            }`}
-          />
+          <div className="relative mt-4 max-w-full">
+            <img
+              src={displayedImageSrc}
+              onLoad={() => setRetrying(false)}
+              onError={failed ? undefined : handleImageError}
+              alt={altImage}
+              className={`block rounded-md max-w-full ${
+                retrying ? "opacity-0" : ""
+              }`}
+            />
+            {transitionImageSrc && (
+              <img
+                src={transitionImageSrc}
+                onLoad={onTransitionImageLoad}
+                onError={failed ? undefined : handleImageError}
+                alt=""
+                aria-hidden="true"
+                className={`frame-image-transition frame-image-transition-layer rounded-md ${
+                  transitionImageLoaded
+                    ? "frame-image-transition-layer-visible"
+                    : ""
+                }`}
+              />
+            )}
+          </div>
           {failed && (
             <button
               type="button"

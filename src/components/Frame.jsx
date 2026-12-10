@@ -1,4 +1,4 @@
-import { useContext, useEffect, useMemo, useState } from "react";
+import { useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ConfigContext } from "../contexts/config-context";
 
@@ -12,6 +12,21 @@ import {
   createForecastDatesQuery,
   getForecastDatesViewState,
 } from "../lib/forecastQueries";
+import {
+  shouldKeepComparisonState,
+} from "../lib/comparisonPlayback";
+import {
+  COMPARED_FRAME_CLASS,
+  getComparisonToggleFrameIds,
+  isFrameInComparison,
+} from "../lib/frameVisualState";
+import {
+  addFrameToComparison,
+  getComparisonFrameStatus,
+  isComparisonAligned,
+  removeFrameFromComparison,
+  removeVisibleFrame,
+} from "../lib/modelComparison";
 
 export default function Frame({ id }) {
   const {
@@ -20,6 +35,9 @@ export default function Frame({ id }) {
     frames,
     resetFrames,
     updateFrame,
+    updateLocalFrames,
+    updateLocalConfig,
+    activeFrameId,
     setActiveFrameId,
   } =
     useContext(ConfigContext);
@@ -89,6 +107,123 @@ export default function Frame({ id }) {
     return () => clearTimeout(recoveryTimer);
   }, [frame, model, resetFrames]);
 
+  const storedComparison = config.comparison?.active
+    ? config.comparison
+    : null;
+  const comparisonAligned = isComparisonAligned({
+    frames,
+    quantityFrames: config.quantityFrames,
+    comparison: storedComparison,
+  });
+  const comparisonStateAvailable = shouldKeepComparisonState({
+    isAligned: comparisonAligned,
+    config,
+  });
+  const comparison = comparisonStateAvailable ? storedComparison : null;
+  const referenceFrame =
+    frames.find((item) => item.id === (comparison?.anchorFrameId ?? 1)) ??
+    frames[0];
+  const comparisonStatus = getComparisonFrameStatus({
+    frame,
+    anchorFrame: referenceFrame,
+    comparison,
+  });
+  const comparisonToggleFrameIds = getComparisonToggleFrameIds({
+    frames,
+    quantityFrames: config.quantityFrames,
+  });
+  const showComparisonToggle = Boolean(
+    frame && comparisonToggleFrameIds.includes(frame.id)
+  );
+  const isComparisonReference = Boolean(
+    frame && referenceFrame && frame.id === referenceFrame.id
+  );
+  const isComparisonToggleActive = isComparisonReference
+    ? Boolean(comparison?.active && comparison.frameIds?.length > 1)
+    : comparisonStatus.kind === "compared";
+  const isComparisonToggleDisabled =
+    isComparisonReference || comparisonStatus.kind === "outside";
+
+  const handleToggleComparison = useCallback(() => {
+    if (!showComparisonToggle || isComparisonToggleDisabled) {
+      return;
+    }
+
+    const result = isComparisonToggleActive
+      ? removeFrameFromComparison({
+          frames,
+          quantityFrames: config.quantityFrames,
+          comparison,
+          frameId: id,
+        })
+      : addFrameToComparison({
+          frames,
+          quantityFrames: config.quantityFrames,
+          comparison,
+          anchorFrame: referenceFrame,
+          frameId: id,
+        });
+
+    if (!result) {
+      return;
+    }
+
+    updateLocalConfig({
+      ...config,
+      isAllPlaying: false,
+      framesWithImagesLoaded: [],
+      isComparisonPlaying: false,
+      comparisonFramesWithImagesLoaded: [],
+      comparisonPlaybackSession: false,
+      comparison: result.comparison,
+    });
+  }, [
+    comparison,
+    config,
+    frames,
+    id,
+    isComparisonToggleActive,
+    isComparisonToggleDisabled,
+    referenceFrame,
+    showComparisonToggle,
+    updateLocalConfig,
+  ]);
+
+  const handleCloseFrame = useCallback(() => {
+    const result = removeVisibleFrame({
+      frames,
+      quantityFrames: config.quantityFrames,
+      comparison,
+      frameId: id,
+    });
+
+    if (!result) {
+      return;
+    }
+
+    setActiveFrameId(Math.min(activeFrameId, result.quantityFrames));
+    updateLocalFrames(result.frames, { persist: true, syncUrl: false });
+    updateLocalConfig({
+      ...config,
+      quantityFrames: result.quantityFrames,
+      isAllPlaying: false,
+      framesWithImagesLoaded: [],
+      isComparisonPlaying: false,
+      comparisonFramesWithImagesLoaded: [],
+      comparisonPlaybackSession: false,
+      comparison: result.comparison,
+    });
+  }, [
+    activeFrameId,
+    comparison,
+    config,
+    frames,
+    id,
+    setActiveFrameId,
+    updateLocalConfig,
+    updateLocalFrames,
+  ]);
+
   // Corrigindo bug de values errados no model ou frame
   // Se não foi possível carregar o arquivo JSON de Config.jsx
   if (!frame || !model) {
@@ -107,10 +242,14 @@ export default function Frame({ id }) {
   if (config.quantityFrames !== 1) {
     classFrame = "border-r border-b border-gray-r-300";
   }
+  const isCompared = isFrameInComparison(id, comparison);
+  const frameSurfaceClass = isCompared
+    ? COMPARED_FRAME_CLASS
+    : "hover:bg-gray-50";
 
   return (
     <div
-      className={`flex flex-col p-4 w-full hover:bg-gray-50 ${classFrame}`}
+      className={`frame-card group flex flex-col p-4 w-full ${frameSurfaceClass} ${classFrame}`}
       data-frame-id={id}
       onMouseEnter={() => setActiveFrameId(id)}
       onFocusCapture={() => setActiveFrameId(id)}
@@ -122,14 +261,21 @@ export default function Frame({ id }) {
         datesStatus={datesStatus}
         loadingImages={loadingImages}
         setLoadingImages={setLoadingImages}
-        downloadImageUrl={downloadImageUrl}
       />
       <FrameImage
         frame={frame}
         model={model}
         dates={dates}
         loadingImages={loadingImages}
+        downloadImageUrl={downloadImageUrl}
         setDownloadImageUrl={setDownloadImageUrl}
+        showComparisonToggle={showComparisonToggle}
+        isComparisonActive={isComparisonToggleActive}
+        isComparisonToggleDisabled={isComparisonToggleDisabled}
+        isComparisonReference={isComparisonReference}
+        onToggleComparison={handleToggleComparison}
+        canCloseFrame={config.quantityFrames > 1}
+        onCloseFrame={handleCloseFrame}
       />
     </div>
   );

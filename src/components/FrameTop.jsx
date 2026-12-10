@@ -14,7 +14,6 @@ import {
   FaCog,
   FaPause,
   FaPlay,
-  FaDownload,
 } from "react-icons/fa";
 import { IoClose } from "react-icons/io5";
 import DropDownConfig from "./DropDownConfig";
@@ -27,6 +26,16 @@ import {
   togglePanel,
 } from "../lib/panelState";
 import { toast } from "react-toastify";
+import { useDismissOnOutside } from "../hooks/useDismissOnOutside";
+import {
+  isAnimationSessionCurrent,
+  getComparisonFrameForecastTime,
+  getNextComparisonForecastTime,
+  isComparisonFrameSelected,
+  shouldRunComparisonAnimation,
+  shouldStopComparisonAnimation,
+} from "../lib/comparisonPlayback";
+import { getForecastValidTime } from "../lib/forecastValidTime";
 
 export default function FrameTop({
   frame,
@@ -35,11 +44,12 @@ export default function FrameTop({
   datesStatus = dates.length > 0 ? "ready" : "loading",
   loadingImages,
   setLoadingImages,
-  downloadImageUrl,
 }) {
   const {
     config,
     setConfig,
+    frames,
+    models,
     activeFrameId,
     startAllTimer,
     pauseAllTimer,
@@ -91,11 +101,38 @@ export default function FrameTop({
   const timePanelId = getFrameTimePanelId(frame.id);
   const openDropdownConfig = openPanel === configPanelId;
   const openDropdownTime = openPanel === timePanelId;
+  const configDropdownRef = useRef(null);
+  const timeDropdownRef = useRef(null);
+  useDismissOnOutside(configDropdownRef, openDropdownConfig, setOpenPanel);
+  useDismissOnOutside(timeDropdownRef, openDropdownTime, setOpenPanel);
 
   const [forecastTime, setForecastTime] = useState(
     frame.forecastTime ?? product.forecastTime ?? model.forecastTime ?? periodStart
   );
-  const [isPlaying, setIsPlaying] = useState(frame.isPlaying ?? false);
+  const comparisonSyncWithReference =
+    config.comparisonSyncWithReference !== false;
+  const comparisonReferenceFrameId =
+    config.comparison?.anchorFrameId ?? config.comparison?.frameIds?.[0] ?? null;
+  const isComparisonReferenceFrame =
+    frame.id === comparisonReferenceFrameId;
+  const comparisonReferenceFrame = frames.find(
+    (item) => item.id === comparisonReferenceFrameId
+  );
+  const comparisonReferenceValidTime = getForecastValidTime(
+    comparisonReferenceFrame?.init,
+    comparisonReferenceFrame?.forecastTime
+  );
+  const isComparisonPlaybackFrame = isComparisonFrameSelected(
+    frame.id,
+    config.comparison
+  );
+  const comparisonPlaybackPaused =
+    isComparisonPlaybackFrame &&
+    config.comparisonPlaybackSession &&
+    !config.isComparisonPlaying;
+  const [isPlaying, setIsPlaying] = useState(
+    Boolean(frame.isPlaying) && !comparisonPlaybackPaused
+  );
 
   const [isInputFocused, setIsInputFocused] = useState(false);
 
@@ -106,6 +143,19 @@ export default function FrameTop({
     [frame.id, updateFrame]
   );
 
+  const endComparisonPlaybackSession = useCallback(() => {
+    if (!config.comparisonPlaybackSession && !config.isComparisonPlaying) {
+      return;
+    }
+
+    updateLocalConfig({
+      ...config,
+      isComparisonPlaying: false,
+      comparisonFramesWithImagesLoaded: [],
+      comparisonPlaybackSession: false,
+    });
+  }, [config, updateLocalConfig]);
+
   useEffect(() => {
     setForecastTime(
       frame.forecastTime ?? product.forecastTime ?? model.forecastTime ?? periodStart
@@ -113,8 +163,10 @@ export default function FrameTop({
   }, [frame.forecastTime, model.forecastTime, periodStart, product.forecastTime]);
 
   useEffect(() => {
-    setIsPlaying(Boolean(frame.isPlaying));
-  }, [frame.isPlaying]);
+    setIsPlaying(
+      Boolean(frame.isPlaying) && !comparisonPlaybackPaused
+    );
+  }, [comparisonPlaybackPaused, frame.isPlaying]);
 
   const handleDropdownConfig = useCallback(() => {
     setOpenPanel((currentPanel) => togglePanel(currentPanel, configPanelId));
@@ -127,18 +179,20 @@ export default function FrameTop({
   const handleDecreaseTime = useCallback(() => {
     if (hours.indexOf(forecastTime) > 0) {
       const previousTime = hours[hours.indexOf(forecastTime) - 1];
+      endComparisonPlaybackSession();
       setForecastTime(previousTime);
       updateFrameState({ forecastTime: previousTime });
     }
-  }, [forecastTime, hours, updateFrameState]);
+  }, [endComparisonPlaybackSession, forecastTime, hours, updateFrameState]);
 
   const handleIncreaseTime = useCallback(() => {
     if (hours.indexOf(forecastTime) < hours.length - 1) {
       const nextTime = hours[hours.indexOf(forecastTime) + 1];
+      endComparisonPlaybackSession();
       setForecastTime(nextTime);
       updateFrameState({ forecastTime: nextTime });
     }
-  }, [forecastTime, hours, updateFrameState]);
+  }, [endComparisonPlaybackSession, forecastTime, hours, updateFrameState]);
 
   const urlImage = useCallback(
     (forecastTime) => {
@@ -171,6 +225,7 @@ export default function FrameTop({
   );
 
   const animationIntervalRef = useRef(null);
+  const animationSessionRef = useRef(0);
   const preloadRequestRef = useRef(0);
   const componentMountedRef = useRef(true);
   const [timer, setTimer] = useState(0);
@@ -180,6 +235,11 @@ export default function FrameTop({
       clearInterval(animationIntervalRef.current);
       animationIntervalRef.current = null;
     }
+  }, []);
+
+  const getNextAnimationSession = useCallback(() => {
+    animationSessionRef.current += 1;
+    return animationSessionRef.current;
   }, []);
 
   useEffect(() => {
@@ -199,13 +259,13 @@ export default function FrameTop({
   }, [hours, urlImage]);
 
   useEffect(() => {
-    if (timer > 0) {
+    if (timer > 0 || isPlaying !== Boolean(frame.isPlaying)) {
       updateFrameState(
         { forecastTime, isPlaying },
         { persist: false, syncUrl: false }
       );
     }
-  }, [forecastTime, isPlaying, timer, updateFrameState]);
+  }, [forecastTime, frame.isPlaying, isPlaying, timer, updateFrameState]);
 
   const saveImagesInCache = useCallback(
     (imageUrls) =>
@@ -228,7 +288,7 @@ export default function FrameTop({
     [frame.id]
   );
 
-  const preloadImages = useCallback(async () => {
+  const preloadImages = useCallback(async (playbackScope = null) => {
     if (!componentMountedRef.current) {
       return false;
     }
@@ -251,14 +311,39 @@ export default function FrameTop({
       }
 
       setConfig((prev) => {
-        if (!prev.isAllPlaying || prev.framesWithImagesLoaded.includes(frame.id)) {
-          return prev;
+        if (playbackScope === "all") {
+          if (
+            !prev.isAllPlaying ||
+            prev.framesWithImagesLoaded.includes(frame.id)
+          ) {
+            return prev;
+          }
+
+          return {
+            ...prev,
+            framesWithImagesLoaded: [...prev.framesWithImagesLoaded, frame.id],
+          };
         }
 
-        return {
-          ...prev,
-          framesWithImagesLoaded: [...prev.framesWithImagesLoaded, frame.id],
-        };
+        if (playbackScope === "comparison") {
+          if (
+            !prev.isComparisonPlaying ||
+            !prev.comparison?.frameIds?.includes(frame.id) ||
+            prev.comparisonFramesWithImagesLoaded.includes(frame.id)
+          ) {
+            return prev;
+          }
+
+          return {
+            ...prev,
+            comparisonFramesWithImagesLoaded: [
+              ...prev.comparisonFramesWithImagesLoaded,
+              frame.id,
+            ],
+          };
+        }
+
+        return prev;
       });
       return true;
     } catch (error) {
@@ -290,14 +375,42 @@ export default function FrameTop({
       }
 
       clearAnimationInterval();
+      const sessionId = getNextAnimationSession();
       if (resetToStart) {
         setTimer(0);
         setForecastTime(periodStart);
       }
       setIsPlaying(true);
       animationIntervalRef.current = setInterval(() => {
+        if (
+          !componentMountedRef.current ||
+          !isAnimationSessionCurrent({
+            sessionId,
+            currentSessionId: animationSessionRef.current,
+          })
+        ) {
+          return;
+        }
+
         setTimer((prev) => prev + 1);
         setForecastTime((prev) => {
+          if (
+            comparisonSyncWithReference &&
+            config.isComparisonPlaying &&
+            isComparisonPlaybackFrame &&
+            isComparisonReferenceFrame
+          ) {
+            return (
+              getNextComparisonForecastTime({
+                frames,
+                models,
+                quantityFrames: config.quantityFrames,
+                comparison: config.comparison,
+                currentForecastTime: prev,
+              }) ?? prev
+            );
+          }
+
           const currentIndex = hours.indexOf(prev);
           const nextIndex =
             currentIndex < 0 || currentIndex === hours.length - 1
@@ -307,13 +420,27 @@ export default function FrameTop({
         });
         setIsPlaying(true);
       }, 500);
-    }, [clearAnimationInterval, hours, periodStart]
+    }, [
+      clearAnimationInterval,
+      comparisonSyncWithReference,
+      config.comparison,
+      config.isComparisonPlaying,
+      config.quantityFrames,
+      frames,
+      getNextAnimationSession,
+      hours,
+      isComparisonPlaybackFrame,
+      isComparisonReferenceFrame,
+      models,
+      periodStart,
+    ]
   );
 
   const stopAnimation = useCallback(() => {
+    getNextAnimationSession();
     clearAnimationInterval();
     setIsPlaying(false);
-  }, [clearAnimationInterval]);
+  }, [clearAnimationInterval, getNextAnimationSession]);
 
   const pauseTimer = useCallback(() => {
     stopAnimation();
@@ -322,6 +449,8 @@ export default function FrameTop({
       ...config,
       isAllPlaying: false,
       framesWithImagesLoaded: [],
+      isComparisonPlaying: false,
+      comparisonFramesWithImagesLoaded: [],
     });
   }, [config, stopAnimation, updateFrameState, updateLocalConfig]);
 
@@ -364,7 +493,7 @@ export default function FrameTop({
     }
 
     let isCurrent = true;
-    preloadImages().then((imagesLoaded) => {
+    preloadImages("all").then((imagesLoaded) => {
       if (!isCurrent || imagesLoaded === null || imagesLoaded) {
         return;
       }
@@ -383,6 +512,54 @@ export default function FrameTop({
       isCurrent = false;
     };
   }, [config.isAllPlaying, frame.id, preloadImages, setConfig, stopAnimation]);
+
+  useEffect(() => {
+    const isComparisonFrame = isComparisonFrameSelected(
+      frame.id,
+      config.comparison
+    );
+
+    if (
+      shouldStopComparisonAnimation({
+        isComparisonPlaying: config.isComparisonPlaying,
+        isComparisonFrame,
+      })
+    ) {
+      stopAnimation();
+      return undefined;
+    }
+
+    let isCurrent = true;
+    preloadImages("comparison").then((imagesLoaded) => {
+      if (!isCurrent || imagesLoaded === null || imagesLoaded) {
+        return;
+      }
+
+      setConfig((prev) =>
+        prev.isComparisonPlaying
+          ? {
+              ...prev,
+              isComparisonPlaying: false,
+              comparisonFramesWithImagesLoaded: [],
+            }
+          : prev
+      );
+      toast.error(
+        `Não foi possível carregar as imagens do quadro ${frame.id}. A animação da comparação foi pausada.`
+      );
+    });
+
+    return () => {
+      isCurrent = false;
+    };
+  }, [
+    config.comparison,
+    config.isComparisonPlaying,
+    frame.id,
+    preloadImages,
+    setConfig,
+    stopAnimation,
+  ]);
 
   useEffect(() => {
     const allFramesLoaded =
@@ -404,6 +581,87 @@ export default function FrameTop({
     config.quantityFrames,
     frame.id,
     startAnimation,
+  ]);
+
+  useEffect(() => {
+    const comparisonFrameIds = config.comparison?.frameIds ?? [];
+    const isComparisonFrame = isComparisonFrameSelected(
+      frame.id,
+      config.comparison
+    );
+    const allComparisonFramesLoaded =
+      comparisonFrameIds.length >= 2 &&
+      config.comparisonFramesWithImagesLoaded.length ===
+        comparisonFrameIds.length &&
+      comparisonFrameIds.every((frameId) =>
+        config.comparisonFramesWithImagesLoaded.includes(frameId)
+      );
+
+    if (!shouldRunComparisonAnimation({
+      isComparisonPlaying: config.isComparisonPlaying,
+      isComparisonFrame,
+      allFramesLoaded: allComparisonFramesLoaded,
+    })) {
+      return;
+    }
+
+    if (
+      config.comparisonSyncWithReference !== false &&
+      !isComparisonReferenceFrame
+    ) {
+      setIsPlaying(true);
+      return;
+    }
+
+    startAnimation();
+    toast.success(
+      "Todas as imagens da comparação foram carregadas com sucesso!",
+      { toastId: "comparisonFramesLoaded" }
+    );
+  }, [
+    config.comparison,
+    config.comparisonFramesWithImagesLoaded,
+    config.isComparisonPlaying,
+    config.comparisonSyncWithReference,
+    frame.id,
+    isComparisonReferenceFrame,
+    startAnimation,
+  ]);
+
+  useEffect(() => {
+    if (
+      !config.isComparisonPlaying ||
+      config.comparisonSyncWithReference === false ||
+      !isComparisonPlaybackFrame ||
+      isComparisonReferenceFrame ||
+      !comparisonReferenceValidTime
+    ) {
+      return;
+    }
+
+    const nextForecastTime = getComparisonFrameForecastTime({
+      frame,
+      model,
+      validTime: comparisonReferenceValidTime,
+    });
+
+    if (nextForecastTime && nextForecastTime !== forecastTime) {
+      setForecastTime(nextForecastTime);
+      updateFrameState(
+        { forecastTime: nextForecastTime },
+        { persist: false, syncUrl: false }
+      );
+    }
+  }, [
+    comparisonReferenceValidTime,
+    config.comparisonSyncWithReference,
+    config.isComparisonPlaying,
+    forecastTime,
+    frame,
+    isComparisonPlaybackFrame,
+    isComparisonReferenceFrame,
+    model,
+    updateFrameState,
   ]);
 
   // Capturar eventos de teclado
@@ -472,7 +730,8 @@ export default function FrameTop({
 
   return (
     <div className="flex justify-between">
-      <div className="flex relative">
+      <div className="flex">
+        <div ref={configDropdownRef} className="relative flex">
         {openDropdownConfig ? (
           <button
             className={classButtonActive}
@@ -501,6 +760,7 @@ export default function FrameTop({
             setIsInputFocused={setIsInputFocused}
           />
         )}
+        </div>
         <div className="mx-2 hidden sm:block">
           <div className="font-bold text-sm">
             {model.label}{" "}
@@ -527,20 +787,10 @@ export default function FrameTop({
           </div>
         </div>
       </div>
-      <div className="flex relative">
+      <div className="flex">
         <div className="flex gap-1">
           {frame.forecastTime !== null && (
             <>
-              <a
-                href={downloadImageUrl}
-                download="imagem-de-previsao.png"
-                target="_blank"
-                rel="noreferrer"
-                className={classButton}
-                title={`Abrir a imagem abaixo em uma nova aba do navegador, para fazer o download: ${downloadImageUrl}`}
-              >
-                <FaDownload />
-              </a>
               <button
                 className={classButton}
                 onClick={handleDecreaseTime}
@@ -609,7 +859,7 @@ export default function FrameTop({
         </div>
         {frame.forecastTime !== null && (
           <>
-            <div className="flex items-center">
+            <div ref={timeDropdownRef} className="relative flex items-center">
               <div
                 key={forecastTime}
                 className="font-bold text-sm text-ellipsis overflow-hidden min-w-16 text-center animate-bounce-in"
@@ -642,6 +892,7 @@ export default function FrameTop({
                   forecastTime={forecastTime}
                   hours={hours}
                   onChangeTime={(time) => {
+                    endComparisonPlaybackSession();
                     setForecastTime(time);
                     updateFrameState({ forecastTime: time });
                   }}

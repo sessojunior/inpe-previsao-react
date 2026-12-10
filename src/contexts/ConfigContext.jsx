@@ -19,8 +19,7 @@ import {
   resolveCity,
   resolveRegion,
 } from "../lib/frameSelection";
-
-const MAX_FRAMES = 4;
+import { FRAME_LAYOUTS, MAX_FRAME_COUNT } from "../lib/frameLayout";
 
 function buildDefaultFrame(model, id) {
   const product = findProductForSelection(model, {
@@ -49,7 +48,7 @@ function buildDefaultFrame(model, id) {
 function buildDefaultFrames(models) {
   const initialModel = getInitialModel(models);
 
-  return Array.from({ length: MAX_FRAMES }, (_, index) =>
+  return Array.from({ length: MAX_FRAME_COUNT }, (_, index) =>
     buildDefaultFrame(initialModel, index + 1)
   );
 }
@@ -86,7 +85,7 @@ function normalizeFrame(frame, models, fallbackFrame) {
     : resolveCity(model, product, frame?.city, baseFrame.city);
 
   return {
-    id: baseFrame.id,
+    id: Number.isInteger(frame?.id) ? frame.id : baseFrame.id,
     model: model.value,
     product: product.value,
     group: product.group,
@@ -118,7 +117,7 @@ function getPersistedFrame(frame) {
 }
 
 function sanitizeConfig(config, fallback) {
-  const quantityFrames = [1, 2, 3, 4].includes(config?.quantityFrames)
+  const quantityFrames = FRAME_LAYOUTS.includes(config?.quantityFrames)
     ? config.quantityFrames
     : fallback.quantityFrames;
   const comparison = config?.comparison;
@@ -137,6 +136,13 @@ function sanitizeConfig(config, fallback) {
     quantityFrames,
     isAllPlaying: false,
     framesWithImagesLoaded: [],
+    isComparisonPlaying: false,
+    comparisonFramesWithImagesLoaded: [],
+    comparisonPlaybackSession: Boolean(config?.comparisonPlaybackSession),
+    comparisonSyncWithReference:
+      typeof config?.comparisonSyncWithReference === "boolean"
+        ? config.comparisonSyncWithReference
+        : fallback.comparisonSyncWithReference,
     comparison:
       comparison?.active &&
       typeof comparison.validTime === "string" &&
@@ -153,9 +159,7 @@ function sanitizeConfig(config, fallback) {
             anchorFrameId: Number.isInteger(comparison.anchorFrameId)
               ? comparison.anchorFrameId
               : comparisonFrameIds[0] ?? null,
-            baseQuantityFrames: [1, 2, 3, 4].includes(
-              comparison.baseQuantityFrames
-            )
+            baseQuantityFrames: FRAME_LAYOUTS.includes(comparison.baseQuantityFrames)
               ? comparison.baseQuantityFrames
               : Math.max(1, quantityFrames - comparisonFrameIds.length + 1),
             product: comparison.product ?? null,
@@ -176,6 +180,10 @@ export default function ConfigProvider({ children }) {
     quantityFrames: jsonAppConfig.defaults?.quantityFrames ?? 1,
     isAllPlaying: false, // Se todos os frames estão em play
     framesWithImagesLoaded: [], // Array para armazenar os IDs dos frames que já pré-carregaram as imagens
+    isComparisonPlaying: false,
+    comparisonFramesWithImagesLoaded: [],
+    comparisonPlaybackSession: false,
+    comparisonSyncWithReference: true,
     comparison: {
       active: false,
       validTime: null,
@@ -349,6 +357,7 @@ export default function ConfigProvider({ children }) {
     const persistedConfig = {
       ...localConfig,
       comparison: initialConfig.comparison,
+      comparisonPlaybackSession: false,
     };
     localStorage.setItem("config", JSON.stringify(persistedConfig));
     setConfig(localConfig);
@@ -372,19 +381,75 @@ export default function ConfigProvider({ children }) {
       ...config,
       isAllPlaying: false, // Manter false no localStorage
       framesWithImagesLoaded: [], // Manter vazio no localStorage
+      isComparisonPlaying: false,
+      comparisonFramesWithImagesLoaded: [],
+      comparisonPlaybackSession: false,
     });
     setConfig((currentConfig) => ({
       ...currentConfig,
       isAllPlaying: true,
       framesWithImagesLoaded: [],
+      isComparisonPlaying: false,
+      comparisonFramesWithImagesLoaded: [],
+      comparisonPlaybackSession: false,
     }));
   };
 
   const pauseAllTimer = () => {
+    replaceFrames(
+      framesRef.current.map((frame) => ({ ...frame, isPlaying: false })),
+      { persist: false, syncUrl: false }
+    );
     updateLocalConfig({
       ...config,
       isAllPlaying: false,
       framesWithImagesLoaded: [],
+      isComparisonPlaying: false,
+      comparisonFramesWithImagesLoaded: [],
+      comparisonPlaybackSession: false,
+    });
+  };
+
+  const startComparisonTimer = () => {
+    if (!config.comparison?.active || config.comparison.frameIds?.length < 2) {
+      return;
+    }
+
+    updateLocalConfig({
+      ...config,
+      isAllPlaying: false,
+      framesWithImagesLoaded: [],
+      isComparisonPlaying: false,
+      comparisonFramesWithImagesLoaded: [],
+      comparisonPlaybackSession: true,
+    });
+    setConfig((currentConfig) => ({
+      ...currentConfig,
+      isAllPlaying: false,
+      framesWithImagesLoaded: [],
+      isComparisonPlaying: true,
+      comparisonFramesWithImagesLoaded: [],
+      comparisonPlaybackSession: true,
+    }));
+  };
+
+  const pauseComparisonTimer = () => {
+    const comparisonFrameIds = new Set(config.comparison?.frameIds ?? []);
+    replaceFrames(
+      framesRef.current.map((frame) =>
+        comparisonFrameIds.has(frame.id)
+          ? { ...frame, isPlaying: false }
+          : frame
+      ),
+      { persist: false, syncUrl: false }
+    );
+    updateLocalConfig({
+      ...config,
+      isAllPlaying: false,
+      framesWithImagesLoaded: [],
+      isComparisonPlaying: false,
+      comparisonFramesWithImagesLoaded: [],
+      comparisonPlaybackSession: Boolean(config.comparison?.active),
     });
   };
 
@@ -405,6 +470,8 @@ export default function ConfigProvider({ children }) {
         homeFrame,
         startAllTimer,
         pauseAllTimer,
+        startComparisonTimer,
+        pauseComparisonTimer,
         goToFrameRoute,
         goToHomeRoute,
         updateFrame,

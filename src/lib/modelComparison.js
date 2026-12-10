@@ -3,7 +3,8 @@ import {
   findProduct,
   getForecastPeriod,
 } from "./frameSelection.js";
-import { isValidForecastInit } from "./formatDate.js";
+import { MAX_FRAME_COUNT } from "./frameLayout.js";
+import { getForecastValidTime } from "./forecastValidTime.js";
 
 function formatForecastTime(value) {
   const numericValue = Number(value);
@@ -19,26 +20,7 @@ function formatForecastTime(value) {
   return `${sign}${String(Math.abs(numericValue)).padStart(3, "0")}`;
 }
 
-export function getForecastValidTime(init, forecastTime) {
-  if (!isValidForecastInit(init)) {
-    return null;
-  }
-
-  const forecastHours = Number(forecastTime);
-  if (!Number.isFinite(forecastHours)) {
-    return null;
-  }
-
-  const validTime = new Date(
-    `${init.slice(0, 10)}T${init.slice(11, 13)}:00:00.000Z`
-  );
-  if (Number.isNaN(validTime.getTime())) {
-    return null;
-  }
-
-  validTime.setUTCHours(validTime.getUTCHours() + forecastHours);
-  return validTime.toISOString();
-}
+export { getForecastValidTime };
 
 function getForecastSteps(model, product, init) {
   const { periodStart, periodEnd, periodHours } = getForecastPeriod(
@@ -68,7 +50,10 @@ function getForecastSteps(model, product, init) {
   return steps;
 }
 
-export function getComparisonTargetFrameId(quantityFrames, maxFrames = 4) {
+export function getComparisonTargetFrameId(
+  quantityFrames,
+  maxFrames = MAX_FRAME_COUNT
+) {
   const currentQuantity = Number(quantityFrames);
   if (!Number.isInteger(currentQuantity) || currentQuantity >= maxFrames) {
     return null;
@@ -225,6 +210,130 @@ export function getComparisonFrameStatus({ frame, anchorFrame, comparison }) {
   return { kind: "compatible" };
 }
 
+export function addFrameToComparison({
+  frames,
+  quantityFrames,
+  comparison,
+  anchorFrame,
+  frameId,
+}) {
+  if (
+    !Array.isArray(frames) ||
+    !Number.isInteger(quantityFrames) ||
+    !anchorFrame ||
+    !Number.isInteger(anchorFrame.id) ||
+    !Number.isInteger(frameId) ||
+    frameId === anchorFrame.id
+  ) {
+    return null;
+  }
+
+  const frame = frames.find((item) => item.id === frameId);
+  if (
+    !frame ||
+    frame.id > quantityFrames ||
+    getComparisonFrameStatus({ frame, anchorFrame, comparison }).kind !==
+      "compatible"
+  ) {
+    return null;
+  }
+
+  const validTime = getForecastValidTime(
+    anchorFrame.init,
+    anchorFrame.forecastTime
+  );
+  if (!validTime) {
+    return null;
+  }
+
+  const anchorFrameId = comparison?.anchorFrameId ?? anchorFrame.id;
+  const frameIds = [
+    ...(comparison?.frameIds ?? [anchorFrameId]),
+    frameId,
+  ].filter((id, index, values) => values.indexOf(id) === index);
+  const addedFrameIds = [
+    ...(comparison?.addedFrameIds ?? []),
+    frameId,
+  ].filter((id, index, values) => values.indexOf(id) === index);
+
+  return {
+    frames,
+    quantityFrames,
+    comparison: {
+      active: true,
+      validTime: comparison?.validTime ?? validTime,
+      frameIds,
+      addedFrameIds,
+      anchorFrameId,
+      baseQuantityFrames: comparison?.baseQuantityFrames ?? quantityFrames,
+      product: anchorFrame.product,
+      region: anchorFrame.region,
+      city: anchorFrame.city ?? null,
+    },
+  };
+}
+
+export function removeFrameFromComparison({
+  frames,
+  quantityFrames,
+  comparison,
+  frameId,
+}) {
+  if (
+    !Array.isArray(frames) ||
+    !Number.isInteger(quantityFrames) ||
+    !comparison?.active ||
+    !Array.isArray(comparison.frameIds) ||
+    comparison.frameIds.length < 2 ||
+    !comparison.frameIds.includes(frameId)
+  ) {
+    return null;
+  }
+
+  const nextFrameIds = comparison.frameIds.filter((id) => id !== frameId);
+  if (nextFrameIds.length < 2) {
+    return {
+      frames,
+      quantityFrames,
+      comparison: { active: false, validTime: null, frameIds: [] },
+    };
+  }
+
+  const currentAnchorFrameId =
+    comparison.anchorFrameId ?? comparison.frameIds[0];
+  const nextAnchorFrameId =
+    currentAnchorFrameId === frameId
+      ? nextFrameIds[0]
+      : currentAnchorFrameId;
+  const nextAnchorFrame = frames.find(
+    (item) => item.id === nextAnchorFrameId
+  );
+  const nextValidTime =
+    getForecastValidTime(
+      nextAnchorFrame?.init,
+      nextAnchorFrame?.forecastTime
+    ) ?? comparison.validTime;
+  const nextAddedFrameIds = (
+    Array.isArray(comparison.addedFrameIds)
+      ? comparison.addedFrameIds
+      : nextFrameIds
+  ).filter(
+    (id) => nextFrameIds.includes(id) && id !== nextAnchorFrameId
+  );
+
+  return {
+    frames,
+    quantityFrames,
+    comparison: {
+      ...comparison,
+      validTime: nextValidTime,
+      frameIds: nextFrameIds,
+      addedFrameIds: nextAddedFrameIds,
+      anchorFrameId: nextAnchorFrameId,
+    },
+  };
+}
+
 export function removeComparisonFrame({
   frames,
   quantityFrames,
@@ -316,5 +425,105 @@ export function removeComparisonFrame({
           validTime: null,
           frameIds: [],
         },
+  };
+}
+
+function shiftFrameIdAfterRemoval(frameId, removedFrameId) {
+  return frameId > removedFrameId ? frameId - 1 : frameId;
+}
+
+export function removeVisibleFrame({
+  frames,
+  quantityFrames,
+  comparison,
+  frameId,
+}) {
+  if (
+    !Array.isArray(frames) ||
+    !Number.isInteger(quantityFrames) ||
+    quantityFrames <= 1 ||
+    !Number.isInteger(frameId) ||
+    frameId < 1 ||
+    frameId > quantityFrames
+  ) {
+    return null;
+  }
+
+  const removedFrameIndex = frames.findIndex((frame) => frame.id === frameId);
+  if (removedFrameIndex < 0) {
+    return null;
+  }
+
+  const removedFrame = frames[removedFrameIndex];
+  const remainingFrames = frames.filter((frame) => frame.id !== frameId);
+  const nextFrames = [
+    ...remainingFrames.map((frame, index) => ({ ...frame, id: index + 1 })),
+    { ...removedFrame, id: remainingFrames.length + 1 },
+  ];
+  const nextQuantityFrames = quantityFrames - 1;
+
+  if (!comparison?.active) {
+    return {
+      frames: nextFrames,
+      quantityFrames: nextQuantityFrames,
+      comparison: { active: false, validTime: null, frameIds: [] },
+    };
+  }
+
+  const nextComparisonFrameIds = (comparison.frameIds ?? [])
+    .filter((id) => id !== frameId)
+    .map((id) => shiftFrameIdAfterRemoval(id, frameId));
+  const nextAddedFrameIds = (comparison.addedFrameIds ?? [])
+    .filter((id) => id !== frameId)
+    .map((id) => shiftFrameIdAfterRemoval(id, frameId));
+
+  if (nextComparisonFrameIds.length < 2) {
+    return {
+      frames: nextFrames,
+      quantityFrames: nextQuantityFrames,
+      comparison: { active: false, validTime: null, frameIds: [] },
+    };
+  }
+
+  const removedFrameWasAnchor =
+    (comparison.anchorFrameId ?? comparison.frameIds?.[0]) === frameId;
+  const nextAnchorFrameId = removedFrameWasAnchor
+    ? nextComparisonFrameIds[0]
+    : shiftFrameIdAfterRemoval(
+        comparison.anchorFrameId ?? comparison.frameIds[0],
+        frameId
+      );
+  const nextAnchorFrame = nextFrames.find(
+    (frame) => frame.id === nextAnchorFrameId
+  );
+  const nextBaseQuantityFrames = Number.isInteger(comparison.baseQuantityFrames)
+    ? Math.max(
+        1,
+        comparison.baseQuantityFrames - (frameId <= comparison.baseQuantityFrames ? 1 : 0)
+      )
+    : Math.max(1, nextQuantityFrames - nextAddedFrameIds.length);
+  const finalAddedFrameIds = nextAddedFrameIds.filter(
+    (id) => id !== nextAnchorFrameId
+  );
+
+  return {
+    frames: nextFrames,
+    quantityFrames: nextQuantityFrames,
+    comparison: {
+      ...comparison,
+      active: true,
+      validTime:
+        getForecastValidTime(
+          nextAnchorFrame?.init,
+          nextAnchorFrame?.forecastTime
+        ) ?? comparison.validTime,
+      frameIds: nextComparisonFrameIds,
+      addedFrameIds: finalAddedFrameIds,
+      anchorFrameId: nextAnchorFrameId,
+      baseQuantityFrames: nextBaseQuantityFrames,
+      product: nextAnchorFrame?.product ?? comparison.product,
+      region: nextAnchorFrame?.region ?? comparison.region,
+      city: nextAnchorFrame?.city ?? comparison.city,
+    },
   };
 }

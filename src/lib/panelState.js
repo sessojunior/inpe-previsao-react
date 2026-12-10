@@ -11,3 +11,7 @@ export function getFrameTimePanelId(frameId) {
 export function togglePanel(currentPanel, panelId) {
   return currentPanel === panelId ? null : panelId;
 }
+
+export function isPointerOutsidePanel(panelElement, target) {
+  return !panelElement || !panelElement.contains(target);
+}

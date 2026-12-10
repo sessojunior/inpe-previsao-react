@@ -129,6 +129,7 @@ export default function DropDownConfig({
       updateLocalConfig({
         ...config,
         framesWithImagesLoaded: [],
+        comparisonPlaybackSession: false,
       });
     },
     [
@@ -164,6 +165,7 @@ export default function DropDownConfig({
       updateLocalConfig({
         ...config,
         framesWithImagesLoaded: [],
+        comparisonPlaybackSession: false,
       });
     },
     [
@@ -196,6 +198,7 @@ export default function DropDownConfig({
       updateLocalConfig({
         ...config,
         framesWithImagesLoaded: [],
+        comparisonPlaybackSession: false,
       });
     },
     [
@@ -234,6 +237,7 @@ export default function DropDownConfig({
       updateLocalConfig({
         ...config,
         framesWithImagesLoaded: [],
+        comparisonPlaybackSession: false,
       });
     },
     [
@@ -269,6 +273,7 @@ export default function DropDownConfig({
       updateLocalConfig({
         ...config,
         framesWithImagesLoaded: [],
+        comparisonPlaybackSession: false,
       });
     },
     [
@@ -301,6 +306,7 @@ export default function DropDownConfig({
       updateLocalConfig({
         ...config,
         framesWithImagesLoaded: [],
+        comparisonPlaybackSession: false,
       });
     },
     [

@@ -17,12 +17,15 @@ register(
 );
 
 const {
+  addFrameToComparison,
   findComparisonCandidate,
   getComparisonFrameStatus,
   getComparisonTargetFrameId,
   getForecastValidTime,
   isComparisonAligned,
+  removeFrameFromComparison,
   removeComparisonFrame,
+  removeVisibleFrame,
 } = await import(
   "../src/lib/modelComparison.js"
 );
@@ -142,8 +145,9 @@ test("uses the next hidden frame as the comparison target", async () => {
   assert.equal(getComparisonTargetFrameId(3), 4);
 });
 
-test("does not overwrite a fully visible four-frame layout", async () => {
-  assert.equal(getComparisonTargetFrameId(4), null);
+test("uses the fifth frame before reaching the six-frame layout limit", async () => {
+  assert.equal(getComparisonTargetFrameId(4), 5);
+  assert.equal(getComparisonTargetFrameId(6), null);
 });
 
 test("recognizes an aligned comparison", async () => {
@@ -274,6 +278,119 @@ test("removing the last comparison frame exits comparison mode", async () => {
   });
 });
 
+test("removes a frame from comparison without removing the visible frame", () => {
+  const comparedFrame = { ...anchorFrame, id: 2, model: "BRAMS08" };
+  const frames = [anchorFrame, comparedFrame];
+  const comparison = {
+    active: true,
+    validTime: "2026-12-09T12:00:00.000Z",
+    frameIds: [1, 2],
+    addedFrameIds: [2],
+    anchorFrameId: 1,
+    baseQuantityFrames: 1,
+    product: "t_2m",
+    region: "ams",
+    city: null,
+  };
+
+  const result = removeFrameFromComparison({
+    frames,
+    quantityFrames: 2,
+    comparison,
+    frameId: 2,
+  });
+
+  assert.deepEqual(result.frames, frames);
+  assert.equal(result.quantityFrames, 2);
+  assert.deepEqual(result.comparison, {
+    active: false,
+    validTime: null,
+    frameIds: [],
+  });
+});
+
+test("updates the common valid time when removing after comparison playback advanced", () => {
+  const playingAnchorFrame = { ...anchorFrame, forecastTime: "015" };
+  const playingComparedFrame = {
+    ...playingAnchorFrame,
+    id: 2,
+    model: "BRAMS08",
+  };
+  const remainingComparedFrame = {
+    ...playingAnchorFrame,
+    id: 3,
+    model: "Global_BAM",
+  };
+
+  const result = removeFrameFromComparison({
+    frames: [playingAnchorFrame, playingComparedFrame, remainingComparedFrame],
+    quantityFrames: 3,
+    comparison: {
+      active: true,
+      validTime: "2026-12-09T12:00:00.000Z",
+      frameIds: [1, 2, 3],
+      addedFrameIds: [2, 3],
+      anchorFrameId: 1,
+      baseQuantityFrames: 1,
+      product: "t_2m",
+      region: "ams",
+      city: null,
+    },
+    frameId: 2,
+  });
+
+  assert.equal(result.comparison.validTime, "2026-12-09T15:00:00.000Z");
+  assert.deepEqual(result.comparison.frameIds, [1, 3]);
+});
+
+test("promotes another compared frame when removing the reference only", () => {
+  const secondFrame = { ...anchorFrame, id: 2, model: "BRAMS08" };
+  const thirdFrame = { ...anchorFrame, id: 3, model: "Global_BAM" };
+  const frames = [anchorFrame, secondFrame, thirdFrame];
+
+  const result = removeFrameFromComparison({
+    frames,
+    quantityFrames: 3,
+    comparison: {
+      active: true,
+      validTime: "2026-12-09T12:00:00.000Z",
+      frameIds: [1, 2, 3],
+      addedFrameIds: [2, 3],
+      anchorFrameId: 1,
+      baseQuantityFrames: 1,
+      product: "t_2m",
+      region: "ams",
+      city: null,
+    },
+    frameId: 1,
+  });
+
+  assert.deepEqual(result.frames, frames);
+  assert.equal(result.quantityFrames, 3);
+  assert.equal(result.comparison.anchorFrameId, 2);
+  assert.deepEqual(result.comparison.frameIds, [2, 3]);
+  assert.deepEqual(result.comparison.addedFrameIds, [3]);
+});
+
+test("adds a visible compatible frame without changing the layout", () => {
+  const compatibleFrame = { ...anchorFrame, id: 2, model: "BRAMS08" };
+  const frames = [anchorFrame, compatibleFrame];
+
+  const result = addFrameToComparison({
+    frames,
+    quantityFrames: 2,
+    comparison: null,
+    anchorFrame,
+    frameId: 2,
+  });
+
+  assert.deepEqual(result.frames, frames);
+  assert.equal(result.quantityFrames, 2);
+  assert.equal(result.comparison.active, true);
+  assert.deepEqual(result.comparison.frameIds, [1, 2]);
+  assert.deepEqual(result.comparison.addedFrameIds, [2]);
+});
+
 test("classifies visible frames as reference, compared, compatible, or outside comparison", async () => {
   const comparison = {
     active: true,
@@ -346,4 +463,69 @@ test("removing a pre-existing compared frame keeps it visible", async () => {
   assert.deepEqual(result.comparison.frameIds, [1, 3]);
   assert.deepEqual(result.comparison.addedFrameIds, [3]);
   assert.equal(result.frames.find((frame) => frame.id === 2).model, "BRAMS08");
+});
+
+test("removes a visible frame, compacts the remaining frames, and keeps six slots addressable", () => {
+  const removedFrame = { ...anchorFrame, id: 2, model: "BRAMS08" };
+  const remainingFrame = { ...anchorFrame, id: 3, model: "Global_BAM" };
+  const hiddenFrame = { ...anchorFrame, id: 4, model: "ETA15" };
+
+  const result = removeVisibleFrame({
+    frames: [anchorFrame, removedFrame, remainingFrame, hiddenFrame],
+    quantityFrames: 3,
+    comparison: null,
+    frameId: 2,
+  });
+
+  assert.equal(result.quantityFrames, 2);
+  assert.deepEqual(
+    result.frames.map((frame) => [frame.id, frame.model]),
+    [
+      [1, "MONAN"],
+      [2, "Global_BAM"],
+      [3, "ETA15"],
+      [4, "BRAMS08"],
+    ]
+  );
+});
+
+test("does not remove the last visible frame", () => {
+  assert.equal(
+    removeVisibleFrame({
+      frames: [anchorFrame],
+      quantityFrames: 1,
+      comparison: null,
+      frameId: 1,
+    }),
+    null
+  );
+});
+
+test("promotes the next compared frame when the reference is removed", () => {
+  const comparedFrame = { ...anchorFrame, id: 2, model: "BRAMS08" };
+  const nextComparedFrame = { ...anchorFrame, id: 3, model: "Global_BAM" };
+
+  const result = removeVisibleFrame({
+    frames: [anchorFrame, comparedFrame, nextComparedFrame],
+    quantityFrames: 3,
+    comparison: {
+      active: true,
+      validTime: "2026-12-09T12:00:00.000Z",
+      frameIds: [1, 2, 3],
+      addedFrameIds: [2, 3],
+      anchorFrameId: 1,
+      baseQuantityFrames: 1,
+      product: "t_2m",
+      region: "ams",
+      city: null,
+    },
+    frameId: 1,
+  });
+
+  assert.equal(result.quantityFrames, 2);
+  assert.equal(result.comparison.anchorFrameId, 1);
+  assert.deepEqual(result.comparison.frameIds, [1, 2]);
+  assert.deepEqual(result.comparison.addedFrameIds, [2]);
+  assert.equal(result.frames[0].model, "BRAMS08");
+  assert.equal(result.frames[1].model, "Global_BAM");
 });

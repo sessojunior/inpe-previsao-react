@@ -1,32 +1,42 @@
-import { useContext, useEffect, useMemo } from "react";
+import { useContext, useEffect, useMemo, useRef } from "react";
 import { useQueries } from "@tanstack/react-query";
-import { BsArrowsFullscreen, BsBorderAll } from "react-icons/bs";
+import { BsArrowsFullscreen } from "react-icons/bs";
+import { TbArrowsDiff } from "react-icons/tb";
 import {
-  TbArrowsDiff,
-  TbColumns1,
-  TbColumns2,
-  TbColumns3,
-} from "react-icons/tb";
-import { FaChevronRight, FaPause, FaPlay } from "react-icons/fa";
+  FaPause,
+  FaPlay,
+  FaPlus,
+  FaTrashAlt,
+} from "react-icons/fa";
 import { toast } from "react-toastify";
 
 import { ConfigContext } from "../contexts/config-context";
 import { createForecastDatesQuery } from "../lib/forecastQueries";
 import {
+  addFrameToComparison,
   findComparisonCandidate,
   getComparisonTargetFrameId,
   getComparisonFrameStatus,
   getForecastValidTime,
   isComparisonAligned,
-  removeComparisonFrame,
+  removeFrameFromComparison,
 } from "../lib/modelComparison";
 import { findProduct } from "../lib/frameSelection";
 import {
   COMPARISON_PANEL_ID,
   togglePanel,
 } from "../lib/panelState";
-
-const MAX_FRAMES = 4;
+import { MAX_FRAME_COUNT } from "../lib/frameLayout";
+import FrameLayoutIcon from "./FrameLayoutIcon";
+import ComparisonPlayIcon from "./ComparisonPlayIcon";
+import { useDismissOnOutside } from "../hooks/useDismissOnOutside";
+import {
+  canStartComparisonPlayback,
+  getComparisonPlaybackButtonMode,
+  getComparisonSyncUpdate,
+  shouldKeepComparisonState,
+  shouldShowComparisonPlaybackButton,
+} from "../lib/comparisonPlayback";
 
 function formatValidTime(validTime) {
   if (!validTime) {
@@ -93,30 +103,46 @@ export default function TopBar() {
     config,
     frames,
     models,
-    activeFrameId,
     startAllTimer,
     pauseAllTimer,
+    startComparisonTimer,
+    pauseComparisonTimer,
     updateLocalConfig,
     updateLocalFrames,
     openPanel,
     setOpenPanel,
   } = useContext(ConfigContext);
   const comparisonOpen = openPanel === COMPARISON_PANEL_ID;
+  const comparisonMenuRef = useRef(null);
+  useDismissOnOutside(comparisonMenuRef, comparisonOpen, setOpenPanel);
 
   const classButton =
     "size-9 md:size-[38px] inline-flex justify-center items-center gap-2 rounded-full font-medium text-gray-700 hover:bg-blue-200 text-xs md:text-sm";
   const classButtonActive =
     "size-9 md:size-[38px] inline-flex justify-center items-center gap-2 rounded-full font-medium bg-blue-600 text-gray-50 hover:bg-blue-500 text-xs md:text-sm";
+  const classIcon = "size-5 shrink-0";
+  const classActionButton =
+    "inline-flex size-8 shrink-0 items-center justify-center rounded-full transition-colors focus:outline-none focus:ring-2 focus:ring-blue-500";
   const visibleFrames = frames.slice(0, config.quantityFrames);
-  const activeFrame =
-    visibleFrames.find((frame) => frame.id === activeFrameId) ?? visibleFrames[0];
   const storedComparison = config.comparison?.active
     ? config.comparison
     : null;
+  const comparisonAligned = isComparisonAligned({
+    frames,
+    quantityFrames: config.quantityFrames,
+    comparison: storedComparison,
+  });
+  const comparisonStateAvailable = shouldKeepComparisonState({
+    isAligned: comparisonAligned,
+    config,
+  });
   const storedAnchorFrameId =
     storedComparison?.anchorFrameId ?? storedComparison?.frameIds?.[0];
   const referenceFrame =
-    frames.find((frame) => frame.id === storedAnchorFrameId) ?? activeFrame;
+    frames.find(
+      (frame) =>
+        frame.id === (comparisonStateAvailable ? storedAnchorFrameId : 1)
+    ) ?? visibleFrames[0];
   const anchorModel = models.find(
     (model) => model.value === referenceFrame?.model
   );
@@ -134,7 +160,7 @@ export default function TopBar() {
   );
   const targetFrameId = getComparisonTargetFrameId(
     config.quantityFrames,
-    MAX_FRAMES
+    MAX_FRAME_COUNT
   );
 
   const comparisonQueries = useMemo(
@@ -172,12 +198,20 @@ export default function TopBar() {
   const datesError =
     comparisonOpen && canCompare && dateQueries.some((query) => query.isError);
   const comparisonConfig = storedComparison;
-  const comparisonAligned = isComparisonAligned({
+  const comparison = comparisonStateAvailable ? comparisonConfig : null;
+  const comparisonSyncWithReference =
+    config.comparisonSyncWithReference !== false;
+  const canPlayComparison = canStartComparisonPlayback({
     frames,
     quantityFrames: config.quantityFrames,
-    comparison: comparisonConfig,
+    comparison,
   });
-  const comparison = comparisonAligned ? comparisonConfig : null;
+  const isComparisonPlaying =
+    getComparisonPlaybackButtonMode(config) === "pause";
+  const showComparisonPlaybackButton = shouldShowComparisonPlaybackButton({
+    canPlay: canPlayComparison,
+    isPlaying: isComparisonPlaying,
+  });
 
   const visibleFrameEntries = useMemo(
     () =>
@@ -220,7 +254,7 @@ export default function TopBar() {
   );
 
   useEffect(() => {
-    if (!comparisonConfig || comparisonAligned) {
+    if (!comparisonConfig || comparisonStateAvailable) {
       return;
     }
 
@@ -231,14 +265,26 @@ export default function TopBar() {
         validTime: null,
         frameIds: [],
       },
+      isComparisonPlaying: false,
+      comparisonFramesWithImagesLoaded: [],
+      comparisonPlaybackSession: false,
     });
-  }, [comparisonAligned, comparisonConfig, config, updateLocalConfig]);
+  }, [comparisonConfig, comparisonStateAvailable, config, updateLocalConfig]);
 
   const handleFullScreen = () => {
     updateLocalConfig({
       ...config,
       showHeaderFooter: !config.showHeaderFooter,
     });
+  };
+
+  const handleComparisonSyncChange = () => {
+    updateLocalConfig(
+      getComparisonSyncUpdate({
+        config,
+        enabled: !comparisonSyncWithReference,
+      })
+    );
   };
 
   const handleQuantityFrames = ({ quantity }) => {
@@ -248,6 +294,9 @@ export default function TopBar() {
       quantityFrames: quantity,
       isAllPlaying: false,
       framesWithImagesLoaded: [],
+      isComparisonPlaying: false,
+      comparisonFramesWithImagesLoaded: [],
+      comparisonPlaybackSession: false,
       comparison: {
         active: false,
         validTime: null,
@@ -295,6 +344,9 @@ export default function TopBar() {
         region: referenceFrame.region,
         city: referenceFrame.city ?? null,
       },
+      isComparisonPlaying: false,
+      comparisonFramesWithImagesLoaded: [],
+      comparisonPlaybackSession: false,
     });
     setOpenPanel(null);
     toast.success(
@@ -305,52 +357,52 @@ export default function TopBar() {
   };
 
   const handleIncludeVisibleFrame = (entry) => {
-    const anchorFrameId = comparison?.anchorFrameId ?? referenceFrame.id;
-    const frameIds = [
-      ...(comparison?.frameIds ?? [anchorFrameId]),
-      entry.frame.id,
-    ].filter((id, index, values) => values.indexOf(id) === index);
+    const result = addFrameToComparison({
+      frames,
+      quantityFrames: config.quantityFrames,
+      comparison,
+      anchorFrame: referenceFrame,
+      frameId: entry.frame.id,
+    });
+
+    if (!result) {
+      toast.warn("Não foi possível adicionar este quadro à comparação.");
+      return;
+    }
 
     updateLocalConfig({
       ...config,
-      comparison: {
-        active: true,
-        validTime: comparison?.validTime ?? anchorValidTime,
-        frameIds,
-        addedFrameIds: comparison?.addedFrameIds ?? [],
-        anchorFrameId,
-        baseQuantityFrames:
-          comparison?.baseQuantityFrames ?? config.quantityFrames,
-        product: referenceFrame.product,
-        region: referenceFrame.region,
-        city: referenceFrame.city ?? null,
-      },
+      comparison: result.comparison,
+      isComparisonPlaying: false,
+      comparisonFramesWithImagesLoaded: [],
+      comparisonPlaybackSession: false,
     });
     toast.success(`${entry.model.label} incluído na comparação.`);
   };
 
-  const handleRemoveComparison = (item) => {
-    const result = removeComparisonFrame({
+  const handleRemoveComparison = (entry) => {
+    const result = removeFrameFromComparison({
       frames,
       quantityFrames: config.quantityFrames,
       comparison,
-      frameId: item.frame.id,
+      frameId: entry.frame.id,
     });
 
     if (!result) {
-      toast.warn("Não foi possível remover este item da comparação.");
+      toast.warn("Não foi possível remover este quadro da comparação.");
       return;
     }
 
-    updateLocalFrames(result.frames, { persist: true, syncUrl: false });
     updateLocalConfig({
       ...config,
-      quantityFrames: result.quantityFrames,
       isAllPlaying: false,
       framesWithImagesLoaded: [],
       comparison: result.comparison,
+      isComparisonPlaying: false,
+      comparisonFramesWithImagesLoaded: [],
+      comparisonPlaybackSession: Boolean(result.comparison?.active),
     });
-    toast.success(`${item.model.label} removido da comparação.`);
+    toast.success(`${entry.model.label} removido da comparação.`);
   };
 
   const handleExitComparison = () => {
@@ -361,6 +413,8 @@ export default function TopBar() {
         validTime: null,
         frameIds: [],
       },
+      isComparisonPlaying: false,
+      comparisonFramesWithImagesLoaded: [],
     });
     setOpenPanel(null);
   };
@@ -384,8 +438,12 @@ export default function TopBar() {
           onClick={handleFullScreen}
           title="Exibir ou ocultar o cabeçalho e rodapé da página"
         >
-          <BsArrowsFullscreen />
+          <BsArrowsFullscreen className={classIcon} />
         </button>
+        <div
+          ref={comparisonMenuRef}
+          className="relative flex items-center gap-1"
+        >
         <button
           className={comparisonOpen || comparison ? classButtonActive : classButton}
           onClick={() =>
@@ -399,8 +457,32 @@ export default function TopBar() {
           aria-expanded={comparisonOpen}
           aria-controls="model-comparison-menu"
         >
-          <TbArrowsDiff />
+          <TbArrowsDiff className={classIcon} />
         </button>
+
+        {showComparisonPlaybackButton && (
+          <button
+            type="button"
+            className={isComparisonPlaying ? classButtonActive : classButton}
+            onClick={
+              isComparisonPlaying
+                ? pauseComparisonTimer
+                : startComparisonTimer
+            }
+            title={
+              isComparisonPlaying
+                ? "Pausar a animação dos quadros comparados"
+                : "Iniciar animação somente dos quadros comparados"
+            }
+            aria-label={
+              isComparisonPlaying
+                ? "Pausar animação da comparação"
+                : "Iniciar animação da comparação"
+            }
+          >
+            <ComparisonPlayIcon isPlaying={isComparisonPlaying} />
+          </button>
+        )}
 
         {comparisonOpen && (
           <div
@@ -443,8 +525,56 @@ export default function TopBar() {
               <div className="border-b border-gray-200 bg-blue-50 p-4 text-xs">
                 <p className="font-bold text-blue-900">Comparação ativa</p>
                 <p className="text-blue-800">
-                  Horário comum: {formatValidTime(comparison.validTime)}
+                  Horário comum: {formatValidTime(anchorValidTime ?? comparison.validTime)}
                 </p>
+                <div className="mt-3 flex items-center justify-between gap-3 rounded-md border border-blue-100 bg-white p-3">
+                  <div className="min-w-0 pr-2">
+                    <p
+                      id="comparison-sync-label"
+                      className="text-xs font-bold text-blue-900"
+                    >
+                      Sincronizar pelo quadro de referência
+                    </p>
+                    <p
+                      id="comparison-sync-description"
+                      className="mt-1 text-[11px] leading-4 text-blue-800"
+                    >
+                      Usa o horário e o intervalo da referência para atualizar
+                      todos os quadros no mesmo horário válido.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={comparisonSyncWithReference}
+                    aria-labelledby="comparison-sync-label"
+                    aria-describedby="comparison-sync-description"
+                    onClick={handleComparisonSyncChange}
+                    title={
+                      comparisonSyncWithReference
+                        ? "Desativar sincronização pelo quadro de referência"
+                        : "Ativar sincronização pelo quadro de referência"
+                    }
+                    className="relative flex size-10 shrink-0 items-center justify-center rounded-full focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2"
+                  >
+                    <span
+                      aria-hidden="true"
+                      className={`relative inline-flex h-5 w-9 items-center rounded-full transition-colors duration-200 ${
+                        comparisonSyncWithReference
+                          ? "bg-blue-600"
+                          : "bg-gray-300"
+                      }`}
+                    >
+                      <span
+                        className={`block size-4 rounded-full bg-white shadow-sm transition-transform duration-200 ${
+                          comparisonSyncWithReference
+                            ? "translate-x-[18px]"
+                            : "translate-x-[2px]"
+                        }`}
+                      />
+                    </span>
+                  </button>
+                </div>
                 <button
                   className="mt-2 text-xs font-bold text-blue-700 underline"
                   onClick={handleExitComparison}
@@ -481,27 +611,32 @@ export default function TopBar() {
                           {getFrameStatusLabel(entry.status)}
                         </span>
                       </span>
-                      {entry.status.kind === "compatible" && (
-                        <button
-                          type="button"
-                          className="ml-2 shrink-0 rounded px-2 py-1 text-xs font-medium text-green-700 hover:bg-green-100"
-                          onClick={() => handleIncludeVisibleFrame(entry)}
-                          aria-label={`Incluir ${entry.model.label} na comparação`}
-                        >
-                          Incluir
-                        </button>
-                      )}
-                      {entry.status.kind === "compared" &&
-                        entry.frame.id !== referenceFrame.id && (
+                      <div className="ml-2 flex shrink-0 items-center gap-1">
+                        {entry.status.kind === "compatible" && (
                           <button
                             type="button"
-                            className="ml-2 shrink-0 rounded px-2 py-1 text-xs font-medium text-red-700 hover:bg-red-100"
-                            onClick={() => handleRemoveComparison(entry)}
-                            aria-label={`Remover ${entry.model.label} da comparação`}
+                            className={`${classActionButton} text-green-700 hover:bg-green-100`}
+                            onClick={() => handleIncludeVisibleFrame(entry)}
+                            aria-label={`Incluir ${entry.model.label} na comparação`}
+                            title={`Adicionar ${entry.model.label} à comparação`}
                           >
-                            Remover
+                            <FaPlus className="size-4" aria-hidden="true" />
                           </button>
                         )}
+                        {comparison &&
+                          (entry.status.kind === "reference" ||
+                          entry.status.kind === "compared") && (
+                          <button
+                            type="button"
+                            className={`${classActionButton} text-red-700 hover:bg-red-100`}
+                            onClick={() => handleRemoveComparison(entry)}
+                            aria-label={`Remover ${entry.model.label} da comparação`}
+                            title={`Remover ${entry.model.label} da comparação`}
+                          >
+                            <FaTrashAlt className="size-4" aria-hidden="true" />
+                          </button>
+                        )}
+                      </div>
                     </div>
                   ))}
                 </div>
@@ -529,8 +664,8 @@ export default function TopBar() {
               {!datesLoading && canCompare && !datesError && !targetFrameId && (
                 <p className="p-3 text-xs text-gray-600" role="status">
                   {hasAddedComparisonFrames
-                    ? "Os quatro quadros já estão visíveis. Remova um item acima ou reduza a quantidade de quadros para adicionar outro."
-                    : "Os quatro quadros já estão visíveis. Reduza a quantidade de quadros para adicionar outro."}
+                    ? `Os ${MAX_FRAME_COUNT} quadros já estão visíveis. Remova um quadro acima ou reduza a quantidade de quadros para adicionar outro.`
+                    : `Os ${MAX_FRAME_COUNT} quadros já estão visíveis. Reduza a quantidade de quadros para adicionar outro.`}
                 </p>
               )}
               {!datesLoading &&
@@ -565,15 +700,19 @@ export default function TopBar() {
                       {Number(candidate.frame.forecastTime)}h
                     </span>
                   </span>
-                  <span className="ml-3 flex items-center gap-1 text-xs font-medium text-blue-700">
-                    Adicionar
-                    <FaChevronRight aria-hidden="true" />
+                  <span
+                    className="ml-3 inline-flex size-8 shrink-0 items-center justify-center rounded-full text-blue-700 transition-colors hover:bg-blue-100"
+                    title={`Adicionar ${candidate.model.label} à comparação`}
+                    aria-hidden="true"
+                  >
+                    <FaPlus className="size-4" />
                   </span>
                 </button>
               ))}
             </div>
           </div>
         )}
+        </div>
       </div>
       <div className="w-full flex lg:flex-grow text-center justify-center">
         <h2 className="text-md md:text-xl font-medium">Previsão Numérica</h2>
@@ -587,7 +726,7 @@ export default function TopBar() {
                 onClick={pauseAllTimer}
                 title="Pausar a animação de todos os quadros"
               >
-                <FaPause />
+                <FaPause className={classIcon} />
               </button>
             ) : (
               <button
@@ -595,7 +734,7 @@ export default function TopBar() {
                 onClick={startAllTimer}
                 title="Iniciar animação de todos os quadros, desde o início, de forma sincronizada"
               >
-                <FaPlay />
+                <FaPlay className={classIcon} />
               </button>
             )}
           </>
@@ -607,7 +746,7 @@ export default function TopBar() {
           onClick={() => handleQuantityFrames({ quantity: 1 })}
           title="Exibir 1 quadro na página"
         >
-          <TbColumns1 />
+          <FrameLayoutIcon quantity={1} className={classIcon} />
         </button>
         <button
           className={
@@ -616,7 +755,7 @@ export default function TopBar() {
           onClick={() => handleQuantityFrames({ quantity: 2 })}
           title="Exibir 2 quadros na página"
         >
-          <TbColumns2 />
+          <FrameLayoutIcon quantity={2} className={classIcon} />
         </button>
         <button
           className={`${
@@ -625,7 +764,7 @@ export default function TopBar() {
           onClick={() => handleQuantityFrames({ quantity: 3 })}
           title="Exibir 3 quadros na página"
         >
-          <TbColumns3 />
+          <FrameLayoutIcon quantity={3} className={classIcon} />
         </button>
         <button
           className={`${
@@ -634,7 +773,27 @@ export default function TopBar() {
           onClick={() => handleQuantityFrames({ quantity: 4 })}
           title="Exibir 4 quadros na página"
         >
-          <BsBorderAll />
+          <FrameLayoutIcon quantity={4} className={classIcon} />
+        </button>
+        <button
+          className={`${
+            config.quantityFrames === 5 ? classButtonActive : classButton
+          } hidden 2xl:inline-flex`}
+          onClick={() => handleQuantityFrames({ quantity: 5 })}
+          title="Exibir 5 quadros em três acima e dois abaixo"
+          aria-label="Exibir 5 quadros em três acima e dois abaixo"
+        >
+          <FrameLayoutIcon quantity={5} className={classIcon} />
+        </button>
+        <button
+          className={`${
+            config.quantityFrames === 6 ? classButtonActive : classButton
+          } hidden 2xl:inline-flex`}
+          onClick={() => handleQuantityFrames({ quantity: 6 })}
+          title="Exibir 6 quadros em duas linhas de três"
+          aria-label="Exibir 6 quadros em duas linhas de três"
+        >
+          <FrameLayoutIcon quantity={6} className={classIcon} />
         </button>
       </div>
     </header>

@@ -46,6 +46,15 @@ export default function Frames() {
           </Suspense>
         </div>
       )}
+      {(config.quantityFrames === 5 || config.quantityFrames === 6) && (
+        <div className="grid grid-cols-1 lg:grid-cols-2 2xl:grid-cols-3">
+          {Array.from({ length: config.quantityFrames }, (_, index) => (
+            <Suspense key={`frame-${index + 1}`} fallback={<div>Carregando...</div>}>
+              <Frame id={index + 1} />
+            </Suspense>
+          ))}
+        </div>
+      )}
     </>
   )
 }
