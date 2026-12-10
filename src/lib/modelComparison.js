@@ -68,6 +68,15 @@ function getForecastSteps(model, product, init) {
   return steps;
 }
 
+export function getComparisonTargetFrameId(quantityFrames, maxFrames = 4) {
+  const currentQuantity = Number(quantityFrames);
+  if (!Number.isInteger(currentQuantity) || currentQuantity >= maxFrames) {
+    return null;
+  }
+
+  return currentQuantity + 1;
+}
+
 export function findComparisonCandidate({
   anchorFrame,
   anchorModel,

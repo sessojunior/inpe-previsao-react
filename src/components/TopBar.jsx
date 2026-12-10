@@ -1,18 +1,127 @@
+import { useContext, useMemo, useState } from "react";
+import { useQueries } from "@tanstack/react-query";
 import { BsArrowsFullscreen, BsBorderAll } from "react-icons/bs";
 import { TbColumns1, TbColumns2, TbColumns3 } from "react-icons/tb";
-import { FaPause, FaPlay } from "react-icons/fa";
+import { FaBalanceScale, FaChevronRight, FaPause, FaPlay } from "react-icons/fa";
+import { toast } from "react-toastify";
 
-import { useContext } from "react";
 import { ConfigContext } from "../contexts/config-context";
+import { createForecastDatesQuery } from "../lib/forecastQueries";
+import {
+  findComparisonCandidate,
+  getComparisonTargetFrameId,
+  getForecastValidTime,
+} from "../lib/modelComparison";
+import { findProduct } from "../lib/frameSelection";
+
+const MAX_FRAMES = 4;
+
+function formatValidTime(validTime) {
+  if (!validTime) {
+    return "Horário indisponível";
+  }
+
+  const formatted = new Intl.DateTimeFormat("pt-BR", {
+    day: "2-digit",
+    month: "2-digit",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+    timeZone: "UTC",
+  }).format(new Date(validTime));
+
+  return `${formatted.replace(",", "")} UTC`;
+}
+
+function formatRun(init) {
+  if (!init) {
+    return "rodada indisponível";
+  }
+
+  return `${init.slice(8, 10)}/${init.slice(5, 7)} ${init.slice(11, 13)}Z`;
+}
 
 export default function TopBar() {
-  const { config, frames, startAllTimer, pauseAllTimer, updateLocalConfig } =
-    useContext(ConfigContext);
+  const {
+    config,
+    frames,
+    models,
+    activeFrameId,
+    startAllTimer,
+    pauseAllTimer,
+    updateLocalConfig,
+    updateLocalFrames,
+  } = useContext(ConfigContext);
+  const [comparisonOpen, setComparisonOpen] = useState(false);
 
   const classButton =
     "size-9 md:size-[38px] inline-flex justify-center items-center gap-2 rounded-full font-medium text-gray-700 hover:bg-blue-200 text-xs md:text-sm";
   const classButtonActive =
     "size-9 md:size-[38px] inline-flex justify-center items-center gap-2 rounded-full font-medium bg-blue-600 text-gray-50 hover:bg-blue-500 text-xs md:text-sm";
+  const classComparisonButton =
+    "inline-flex h-9 md:h-[38px] items-center justify-center gap-2 rounded-full px-3 font-medium text-gray-700 hover:bg-blue-200 text-xs md:text-sm";
+  const classComparisonButtonActive =
+    "inline-flex h-9 md:h-[38px] items-center justify-center gap-2 rounded-full px-3 font-medium bg-blue-600 text-gray-50 hover:bg-blue-500 text-xs md:text-sm";
+
+  const visibleFrames = frames.slice(0, config.quantityFrames);
+  const activeFrame =
+    visibleFrames.find((frame) => frame.id === activeFrameId) ?? visibleFrames[0];
+  const anchorModel = models.find(
+    (model) => model.value === activeFrame?.model
+  );
+  const anchorProduct = findProduct(anchorModel, activeFrame?.product);
+  const anchorValidTime = getForecastValidTime(
+    activeFrame?.init,
+    activeFrame?.forecastTime
+  );
+  const canCompare = Boolean(
+    activeFrame?.region &&
+      activeFrame?.init &&
+      activeFrame?.forecastTime !== null &&
+      anchorModel?.urlImage &&
+      anchorProduct
+  );
+  const targetFrameId = getComparisonTargetFrameId(
+    config.quantityFrames,
+    MAX_FRAMES
+  );
+
+  const comparisonQueries = useMemo(
+    () =>
+      models.map((model) => {
+        const query = createForecastDatesQuery(model);
+        return {
+          ...query,
+          enabled: comparisonOpen && query.enabled,
+        };
+      }),
+    [comparisonOpen, models]
+  );
+  const dateQueries = useQueries({ queries: comparisonQueries });
+
+  const candidates = useMemo(() => {
+    if (!canCompare) {
+      return [];
+    }
+
+    return models
+      .map((candidateModel, index) =>
+        findComparisonCandidate({
+          anchorFrame: activeFrame,
+          anchorModel,
+          candidateModel,
+          candidateDates: dateQueries[index]?.data ?? [],
+        })
+      )
+      .filter(Boolean);
+  }, [activeFrame, anchorModel, canCompare, dateQueries, models]);
+
+  const datesLoading =
+    comparisonOpen && dateQueries.some((query) => query.isPending);
+  const comparison = config.comparison?.active
+    ? config.comparison
+    : null;
 
   const handleFullScreen = () => {
     updateLocalConfig({
@@ -27,10 +136,63 @@ export default function TopBar() {
       quantityFrames: quantity,
       isAllPlaying: false,
       framesWithImagesLoaded: [],
+      comparison: {
+        active: false,
+        validTime: null,
+        frameIds: [],
+      },
     });
   };
 
-  const visibleFrames = frames.slice(0, config.quantityFrames);
+  const handleAddComparison = (candidate) => {
+    if (!targetFrameId) {
+      toast.warn("Todos os quadros já estão visíveis. Nenhum quadro foi alterado.");
+      return;
+    }
+
+    const nextFrames = frames.map((frame) =>
+      frame.id === targetFrameId
+        ? { ...frame, ...candidate.frame }
+        : frame
+    );
+    const frameIds = [
+      ...(comparison?.frameIds ?? []),
+      activeFrame?.id,
+      targetFrameId,
+    ].filter((id, index, values) => id && values.indexOf(id) === index);
+
+    updateLocalFrames(nextFrames, { persist: true, syncUrl: false });
+    updateLocalConfig({
+      ...config,
+      quantityFrames: targetFrameId,
+      isAllPlaying: false,
+      framesWithImagesLoaded: [],
+      comparison: {
+        active: true,
+        validTime: candidate.validTime,
+        frameIds,
+      },
+    });
+    setComparisonOpen(false);
+    toast.success(
+      `${candidate.model.label} adicionado para ${formatValidTime(
+        candidate.validTime
+      )}.`
+    );
+  };
+
+  const handleExitComparison = () => {
+    updateLocalConfig({
+      ...config,
+      comparison: {
+        active: false,
+        validTime: null,
+        frameIds: [],
+      },
+    });
+    setComparisonOpen(false);
+  };
+
   const canPlayAll =
     visibleFrames.length > 0 &&
     visibleFrames.every(
@@ -44,7 +206,7 @@ export default function TopBar() {
 
   return (
     <header className="flex justify-start md:justify-between items-center px-4 w-full h-16 bg-gray-100 border border-y-gray-300">
-      <div className="lg:min-w-40">
+      <div className="relative flex items-center gap-1 lg:min-w-40">
         <button
           className={!config.showHeaderFooter ? classButtonActive : classButton}
           onClick={handleFullScreen}
@@ -52,6 +214,99 @@ export default function TopBar() {
         >
           <BsArrowsFullscreen />
         </button>
+        <button
+          className={
+            comparisonOpen || comparison
+              ? classComparisonButtonActive
+              : classComparisonButton
+          }
+          onClick={() => setComparisonOpen((open) => !open)}
+          title="Encontrar modelos compatíveis para comparar pelo mesmo horário válido"
+          aria-haspopup="dialog"
+          aria-expanded={comparisonOpen}
+        >
+          <FaBalanceScale />
+          <span>Comparar</span>
+        </button>
+
+        {comparisonOpen && (
+          <div className="absolute left-0 top-12 z-50 w-80 max-w-[calc(100vw-2rem)] rounded-md border border-gray-200 bg-white text-left shadow-lg">
+            <div className="border-b border-gray-200 p-4">
+              <p className="text-sm font-bold">Comparar este quadro</p>
+              {canCompare ? (
+                <>
+                  <p className="mt-2 text-xs text-gray-700">
+                    {anchorModel.label} · {anchorProduct.label || anchorProduct.value}
+                  </p>
+                  <p className="text-xs text-gray-600">
+                    Região: {activeFrame.region}
+                  </p>
+                  <p className="text-xs font-medium text-blue-700">
+                    Válido em: {formatValidTime(anchorValidTime)}
+                  </p>
+                </>
+              ) : (
+                <p className="mt-2 text-xs text-gray-600">
+                  Selecione uma inicialização, horário e região em um quadro de
+                  mapa para encontrar comparações.
+                </p>
+              )}
+            </div>
+
+            {comparison && (
+              <div className="border-b border-gray-200 bg-blue-50 p-4 text-xs">
+                <p className="font-bold text-blue-900">Comparação ativa</p>
+                <p className="text-blue-800">
+                  Horário comum: {formatValidTime(comparison.validTime)}
+                </p>
+                <button
+                  className="mt-2 text-xs font-bold text-blue-700 underline"
+                  onClick={handleExitComparison}
+                >
+                  Sair da comparação
+                </button>
+              </div>
+            )}
+
+            <div className="max-h-72 overflow-y-auto p-2">
+              {datesLoading && (
+                <p className="p-3 text-xs text-gray-600" role="status">
+                  Procurando modelos com o mesmo horário válido...
+                </p>
+              )}
+              {!datesLoading && canCompare && candidates.length === 0 && (
+                <p className="p-3 text-xs text-gray-600">
+                  Nenhum modelo compatível foi encontrado para este horário.
+                </p>
+              )}
+              {!targetFrameId && candidates.length > 0 && (
+                <p className="p-3 text-xs text-gray-600">
+                  Todos os quatro quadros já estão visíveis.
+                </p>
+              )}
+              {candidates.map((candidate) => (
+                <button
+                  key={candidate.model.value}
+                  type="button"
+                  className="flex w-full items-center justify-between rounded-md p-3 text-left hover:bg-blue-50 disabled:cursor-not-allowed disabled:opacity-50"
+                  onClick={() => handleAddComparison(candidate)}
+                  disabled={!targetFrameId}
+                >
+                  <span>
+                    <span className="block text-sm font-bold">
+                      {candidate.model.label}
+                    </span>
+                    <span className="block text-xs text-gray-600">
+                      Rodada {formatRun(candidate.frame.init)} · previsão +
+                      {Number(candidate.frame.forecastTime)}h
+                    </span>
+                  </span>
+                  <FaChevronRight className="text-gray-500" />
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
       </div>
       <div className="w-full flex lg:flex-grow text-center justify-center">
         <h2 className="text-md md:text-xl font-medium">Previsão Numérica</h2>

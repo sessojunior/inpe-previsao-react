@@ -121,6 +121,7 @@ function sanitizeConfig(config, fallback) {
   const quantityFrames = [1, 2, 3, 4].includes(config?.quantityFrames)
     ? config.quantityFrames
     : fallback.quantityFrames;
+  const comparison = config?.comparison;
 
   return {
     showHeaderFooter:
@@ -130,6 +131,18 @@ function sanitizeConfig(config, fallback) {
     quantityFrames,
     isAllPlaying: false,
     framesWithImagesLoaded: [],
+    comparison:
+      comparison?.active &&
+      typeof comparison.validTime === "string" &&
+      Array.isArray(comparison.frameIds)
+        ? {
+            active: true,
+            validTime: comparison.validTime,
+            frameIds: comparison.frameIds.filter((id) =>
+              Number.isInteger(id)
+            ),
+          }
+        : fallback.comparison,
   };
 }
 
@@ -143,6 +156,11 @@ export default function ConfigProvider({ children }) {
     quantityFrames: jsonAppConfig.defaults?.quantityFrames ?? 1,
     isAllPlaying: false, // Se todos os frames estão em play
     framesWithImagesLoaded: [], // Array para armazenar os IDs dos frames que já pré-carregaram as imagens
+    comparison: {
+      active: false,
+      validTime: null,
+      frameIds: [],
+    },
   };
 
   const homeFrame = buildDefaultFrames(models)[0];

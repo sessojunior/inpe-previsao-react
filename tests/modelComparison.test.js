@@ -16,7 +16,11 @@ register(
   import.meta.url
 );
 
-const { findComparisonCandidate, getForecastValidTime } = await import(
+const {
+  findComparisonCandidate,
+  getComparisonTargetFrameId,
+  getForecastValidTime,
+} = await import(
   "../src/lib/modelComparison.js"
 );
 
@@ -113,4 +117,13 @@ test("rejects a candidate without an exact valid step", async () => {
     }),
     null
   );
+});
+
+test("uses the next hidden frame as the comparison target", async () => {
+  assert.equal(getComparisonTargetFrameId(1), 2);
+  assert.equal(getComparisonTargetFrameId(3), 4);
+});
+
+test("does not overwrite a fully visible four-frame layout", async () => {
+  assert.equal(getComparisonTargetFrameId(4), null);
 });
