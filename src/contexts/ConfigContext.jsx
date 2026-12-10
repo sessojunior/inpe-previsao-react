@@ -122,6 +122,9 @@ function sanitizeConfig(config, fallback) {
     ? config.quantityFrames
     : fallback.quantityFrames;
   const comparison = config?.comparison;
+  const comparisonFrameIds = comparison?.frameIds?.filter((id) =>
+    Number.isInteger(id)
+  );
 
   return {
     showHeaderFooter:
@@ -138,9 +141,15 @@ function sanitizeConfig(config, fallback) {
         ? {
             active: true,
             validTime: comparison.validTime,
-            frameIds: comparison.frameIds.filter((id) =>
-              Number.isInteger(id)
-            ),
+            frameIds: comparisonFrameIds,
+            anchorFrameId: Number.isInteger(comparison.anchorFrameId)
+              ? comparison.anchorFrameId
+              : comparisonFrameIds[0] ?? null,
+            baseQuantityFrames: [1, 2, 3, 4].includes(
+              comparison.baseQuantityFrames
+            )
+              ? comparison.baseQuantityFrames
+              : Math.max(1, quantityFrames - comparisonFrameIds.length + 1),
             product: comparison.product ?? null,
             region: comparison.region ?? null,
             city: comparison.city ?? null,
@@ -163,6 +172,8 @@ export default function ConfigProvider({ children }) {
       active: false,
       validTime: null,
       frameIds: [],
+      anchorFrameId: null,
+      baseQuantityFrames: null,
     },
   };
 
@@ -180,6 +191,7 @@ export default function ConfigProvider({ children }) {
       initialConfig
     );
   });
+  const [openPanel, setOpenPanel] = useState(null);
   const [activeFrameId, setActiveFrameId] = useState(1);
   const [routeState, setRouteState] = useState(initialRouteState);
 
@@ -372,6 +384,8 @@ export default function ConfigProvider({ children }) {
       value={{
         config,
         setConfig,
+        openPanel,
+        setOpenPanel,
         activeFrameId,
         setActiveFrameId,
         models,

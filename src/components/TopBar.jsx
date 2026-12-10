@@ -1,4 +1,4 @@
-import { useContext, useEffect, useMemo, useState } from "react";
+import { useContext, useEffect, useMemo } from "react";
 import { useQueries } from "@tanstack/react-query";
 import { BsArrowsFullscreen, BsBorderAll } from "react-icons/bs";
 import {
@@ -17,8 +17,13 @@ import {
   getComparisonTargetFrameId,
   getForecastValidTime,
   isComparisonAligned,
+  removeComparisonFrame,
 } from "../lib/modelComparison";
 import { findProduct } from "../lib/frameSelection";
+import {
+  COMPARISON_PANEL_ID,
+  togglePanel,
+} from "../lib/panelState";
 
 const MAX_FRAMES = 4;
 
@@ -58,8 +63,10 @@ export default function TopBar() {
     pauseAllTimer,
     updateLocalConfig,
     updateLocalFrames,
+    openPanel,
+    setOpenPanel,
   } = useContext(ConfigContext);
-  const [comparisonOpen, setComparisonOpen] = useState(false);
+  const comparisonOpen = openPanel === COMPARISON_PANEL_ID;
 
   const classButton =
     "size-9 md:size-[38px] inline-flex justify-center items-center gap-2 rounded-full font-medium text-gray-700 hover:bg-blue-200 text-xs md:text-sm";
@@ -94,10 +101,10 @@ export default function TopBar() {
         const query = createForecastDatesQuery(model);
         return {
           ...query,
-          enabled: comparisonOpen && query.enabled,
+          enabled: comparisonOpen && canCompare && query.enabled,
         };
       }),
-    [comparisonOpen, models]
+    [canCompare, comparisonOpen, models]
   );
   const dateQueries = useQueries({ queries: comparisonQueries });
 
@@ -119,7 +126,9 @@ export default function TopBar() {
   }, [activeFrame, anchorModel, canCompare, dateQueries, models]);
 
   const datesLoading =
-    comparisonOpen && dateQueries.some((query) => query.isPending);
+    comparisonOpen && canCompare && dateQueries.some((query) => query.isPending);
+  const datesError =
+    comparisonOpen && canCompare && dateQueries.some((query) => query.isError);
   const comparisonConfig = config.comparison?.active
     ? config.comparison
     : null;
@@ -129,6 +138,39 @@ export default function TopBar() {
     comparison: comparisonConfig,
   });
   const comparison = comparisonAligned ? comparisonConfig : null;
+
+  const comparisonItems = useMemo(() => {
+    if (!comparison) {
+      return [];
+    }
+
+    const anchorFrameId = comparison.anchorFrameId ?? comparison.frameIds[0];
+
+    return comparison.frameIds
+      .filter((frameId) => frameId !== anchorFrameId)
+      .map((frameId) => {
+        const frame = frames.find((item) => item.id === frameId);
+        const model = models.find((item) => item.value === frame?.model);
+        const product = findProduct(model, frame?.product);
+
+        return frame && model && product ? { frame, model, product } : null;
+      })
+      .filter(Boolean);
+  }, [comparison, frames, models]);
+
+  const availableCandidates = useMemo(
+    () =>
+      candidates.filter(
+        (candidate) =>
+          !comparisonItems.some(
+            ({ frame }) =>
+              frame.model === candidate.frame.model &&
+              frame.init === candidate.frame.init &&
+              frame.forecastTime === candidate.frame.forecastTime
+          )
+      ),
+    [candidates, comparisonItems]
+  );
 
   useEffect(() => {
     if (!comparisonConfig || comparisonAligned) {
@@ -153,7 +195,7 @@ export default function TopBar() {
   };
 
   const handleQuantityFrames = ({ quantity }) => {
-    setComparisonOpen(false);
+    setOpenPanel(null);
     updateLocalConfig({
       ...config,
       quantityFrames: quantity,
@@ -178,9 +220,11 @@ export default function TopBar() {
         ? { ...frame, ...candidate.frame }
         : frame
     );
+    const anchorFrameId = comparison?.anchorFrameId ?? activeFrame?.id;
+    const baseQuantityFrames =
+      comparison?.baseQuantityFrames ?? config.quantityFrames;
     const frameIds = [
-      ...(comparison?.frameIds ?? []),
-      activeFrame?.id,
+      ...(comparison?.frameIds ?? [anchorFrameId]),
       targetFrameId,
     ].filter((id, index, values) => id && values.indexOf(id) === index);
 
@@ -194,17 +238,43 @@ export default function TopBar() {
         active: true,
         validTime: candidate.validTime,
         frameIds,
+        anchorFrameId,
+        baseQuantityFrames,
         product: activeFrame.product,
         region: activeFrame.region,
         city: activeFrame.city ?? null,
       },
     });
-    setComparisonOpen(false);
+    setOpenPanel(null);
     toast.success(
       `${candidate.model.label} adicionado para ${formatValidTime(
         candidate.validTime
       )}.`
     );
+  };
+
+  const handleRemoveComparison = (item) => {
+    const result = removeComparisonFrame({
+      frames,
+      quantityFrames: config.quantityFrames,
+      comparison,
+      frameId: item.frame.id,
+    });
+
+    if (!result) {
+      toast.warn("Não foi possível remover este item da comparação.");
+      return;
+    }
+
+    updateLocalFrames(result.frames, { persist: true, syncUrl: false });
+    updateLocalConfig({
+      ...config,
+      quantityFrames: result.quantityFrames,
+      isAllPlaying: false,
+      framesWithImagesLoaded: [],
+      comparison: result.comparison,
+    });
+    toast.success(`${item.model.label} removido da comparação.`);
   };
 
   const handleExitComparison = () => {
@@ -216,7 +286,7 @@ export default function TopBar() {
         frameIds: [],
       },
     });
-    setComparisonOpen(false);
+    setOpenPanel(null);
   };
 
   const canPlayAll =
@@ -242,7 +312,11 @@ export default function TopBar() {
         </button>
         <button
           className={comparisonOpen || comparison ? classButtonActive : classButton}
-          onClick={() => setComparisonOpen((open) => !open)}
+          onClick={() =>
+            setOpenPanel((currentPanel) =>
+              togglePanel(currentPanel, COMPARISON_PANEL_ID)
+            )
+          }
           title="Comparar modelos pelo mesmo horário válido"
           aria-label="Comparar modelos"
           aria-haspopup="dialog"
@@ -304,29 +378,86 @@ export default function TopBar() {
               </div>
             )}
 
+            {comparisonItems.length > 0 && (
+              <div className="border-b border-gray-200 p-3">
+                <p className="px-1 text-[11px] font-bold uppercase tracking-wide text-gray-500">
+                  Já adicionados
+                </p>
+                <div className="mt-1 space-y-1">
+                  {comparisonItems.map((item) => (
+                    <div
+                      key={item.frame.id}
+                      className="flex items-center justify-between rounded-md bg-gray-50 px-2 py-2"
+                    >
+                      <span className="min-w-0">
+                        <span className="block truncate text-xs font-bold">
+                          {item.model.label}
+                        </span>
+                        <span className="block text-[11px] text-gray-600">
+                          Rodada {formatRun(item.frame.init)} · previsão +
+                          {Number(item.frame.forecastTime)}h
+                        </span>
+                      </span>
+                      <button
+                        type="button"
+                        className="ml-2 shrink-0 rounded px-2 py-1 text-xs font-medium text-red-700 hover:bg-red-100"
+                        onClick={() => handleRemoveComparison(item)}
+                        aria-label={`Remover ${item.model.label} da comparação`}
+                      >
+                        Remover
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
             <div className="max-h-72 overflow-y-auto p-2">
               {datesLoading && (
                 <p className="p-3 text-xs text-gray-600" role="status">
                   Procurando modelos com o mesmo horário válido...
                 </p>
               )}
-              {!datesLoading && canCompare && candidates.length === 0 && (
-                <p className="p-3 text-xs text-gray-600">
-                  Nenhum modelo compatível foi encontrado para este horário.
+              {!datesLoading && !canCompare && (
+                <p className="p-3 text-xs text-gray-600" role="status">
+                  Para comparar, selecione no quadro um modelo, região,
+                  inicialização e horário de previsão.
                 </p>
               )}
-              {!targetFrameId && candidates.length > 0 && (
-                <p className="p-3 text-xs text-gray-600">
-                  Todos os quatro quadros já estão visíveis.
+              {!datesLoading && datesError && (
+                <p className="p-3 text-xs text-gray-600" role="alert">
+                  Não foi possível consultar todas as datas agora. Tente abrir
+                  a lista novamente em alguns instantes.
                 </p>
               )}
-              {candidates.map((candidate) => (
+              {!datesLoading && canCompare && !datesError && !targetFrameId && (
+                <p className="p-3 text-xs text-gray-600" role="status">
+                  {comparisonItems.length > 0
+                    ? "Os quatro quadros já estão visíveis. Remova um item acima ou reduza a quantidade de quadros para adicionar outro."
+                    : "Os quatro quadros já estão visíveis. Reduza a quantidade de quadros para adicionar outro."}
+                </p>
+              )}
+              {!datesLoading &&
+                canCompare &&
+                !datesError &&
+                targetFrameId &&
+                availableCandidates.length === 0 && (
+                <p className="p-3 text-xs text-gray-600">
+                  Nenhuma outra opção com este mesmo horário válido foi encontrada.
+                </p>
+              )}
+              {targetFrameId && availableCandidates.length > 0 && (
+                <p className="px-3 pb-1 pt-2 text-[11px] font-bold uppercase tracking-wide text-gray-500">
+                  Opções disponíveis
+                </p>
+              )}
+              {targetFrameId &&
+                availableCandidates.map((candidate) => (
                 <button
                   key={candidate.model.value}
                   type="button"
                   className="flex w-full items-center justify-between rounded-md p-3 text-left hover:bg-blue-50 disabled:cursor-not-allowed disabled:opacity-50"
                   onClick={() => handleAddComparison(candidate)}
-                  disabled={!targetFrameId}
                   aria-label={`Adicionar ${candidate.model.label} à comparação`}
                 >
                   <span>

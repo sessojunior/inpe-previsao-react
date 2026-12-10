@@ -21,6 +21,11 @@ import DropDownConfig from "./DropDownConfig";
 import DropDownTime from "./DropDownTime";
 import { formatDate } from "../lib/formatDate";
 import { getForecastPeriod } from "../lib/frameSelection";
+import {
+  getFrameConfigPanelId,
+  getFrameTimePanelId,
+  togglePanel,
+} from "../lib/panelState";
 import { toast } from "react-toastify";
 
 export default function FrameTop({
@@ -40,6 +45,8 @@ export default function FrameTop({
     pauseAllTimer,
     updateFrame,
     updateLocalConfig,
+    openPanel,
+    setOpenPanel,
   } = useContext(ConfigContext);
 
   const product =
@@ -80,8 +87,10 @@ export default function FrameTop({
   const classButtonActive =
     "size-9 md:size-[38px] inline-flex justify-center items-center gap-2 rounded-full font-medium bg-blue-600 text-gray-50 hover:bg-blue-500 text-xs md:text-sm";
 
-  const [openDropdownConfig, setOpenDropdownConfig] = useState(false);
-  const [openDropdownTime, setOpenDropdownTime] = useState(false);
+  const configPanelId = getFrameConfigPanelId(frame.id);
+  const timePanelId = getFrameTimePanelId(frame.id);
+  const openDropdownConfig = openPanel === configPanelId;
+  const openDropdownTime = openPanel === timePanelId;
 
   const [forecastTime, setForecastTime] = useState(
     frame.forecastTime ?? product.forecastTime ?? model.forecastTime ?? periodStart
@@ -108,14 +117,12 @@ export default function FrameTop({
   }, [frame.isPlaying]);
 
   const handleDropdownConfig = useCallback(() => {
-    setOpenDropdownConfig((prev) => !prev);
-    setOpenDropdownTime(false);
-  }, []);
+    setOpenPanel((currentPanel) => togglePanel(currentPanel, configPanelId));
+  }, [configPanelId, setOpenPanel]);
 
   const handleDropdownTime = useCallback(() => {
-    setOpenDropdownTime((prev) => !prev);
-    setOpenDropdownConfig(false);
-  }, []);
+    setOpenPanel((currentPanel) => togglePanel(currentPanel, timePanelId));
+  }, [setOpenPanel, timePanelId]);
 
   const handleDecreaseTime = useCallback(() => {
     if (hours.indexOf(forecastTime) > 0) {

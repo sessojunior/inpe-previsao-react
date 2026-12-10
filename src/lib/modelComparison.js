@@ -187,3 +187,69 @@ export function isComparisonAligned({ frames, quantityFrames, comparison }) {
         comparison.validTime
   );
 }
+
+export function removeComparisonFrame({
+  frames,
+  quantityFrames,
+  comparison,
+  frameId,
+}) {
+  if (
+    !comparison?.active ||
+    !Array.isArray(comparison.frameIds) ||
+    comparison.frameIds.length < 2
+  ) {
+    return null;
+  }
+
+  const anchorFrameId = comparison.anchorFrameId ?? comparison.frameIds[0];
+  const candidateFrameIds = comparison.frameIds.filter(
+    (id) => id !== anchorFrameId
+  );
+  if (!candidateFrameIds.includes(frameId)) {
+    return null;
+  }
+
+  const remainingCandidateIds = candidateFrameIds.filter((id) => id !== frameId);
+  const remainingFrames = remainingCandidateIds.map((id) =>
+    frames.find((frame) => frame.id === id)
+  );
+  if (remainingFrames.some((frame) => !frame)) {
+    return null;
+  }
+
+  const baseQuantityFrames = Number.isInteger(comparison.baseQuantityFrames)
+    ? comparison.baseQuantityFrames
+    : quantityFrames - candidateFrameIds.length;
+  const targetFrameIds = remainingFrames.map(
+    (_, index) => baseQuantityFrames + index + 1
+  );
+  const nextFrames = frames.map((frame) => {
+    const targetIndex = targetFrameIds.indexOf(frame.id);
+    if (targetIndex < 0) {
+      return frame;
+    }
+
+    return {
+      ...remainingFrames[targetIndex],
+      id: frame.id,
+    };
+  });
+
+  return {
+    frames: nextFrames,
+    quantityFrames: baseQuantityFrames + remainingFrames.length,
+    comparison: remainingFrames.length
+      ? {
+          ...comparison,
+          frameIds: [anchorFrameId, ...targetFrameIds],
+          anchorFrameId,
+          baseQuantityFrames,
+        }
+      : {
+          active: false,
+          validTime: null,
+          frameIds: [],
+        },
+  };
+}
