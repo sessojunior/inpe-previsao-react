@@ -20,6 +20,7 @@ const {
   findComparisonCandidate,
   getComparisonTargetFrameId,
   getForecastValidTime,
+  isComparisonAligned,
 } = await import(
   "../src/lib/modelComparison.js"
 );
@@ -32,6 +33,7 @@ const brams08 = models.find((model) => model.value === "BRAMS08");
 const globalBam = models.find((model) => model.value === "Global_BAM");
 
 const anchorFrame = {
+  id: 1,
   model: "MONAN",
   group: "t",
   product: "t_2m",
@@ -82,6 +84,20 @@ test("prefers the newest candidate run for the same valid time", async () => {
   assert.equal(candidate.frame.forecastTime, "012");
 });
 
+test("finds another run of the same model for the same valid time", async () => {
+  const candidate = findComparisonCandidate({
+    anchorFrame,
+    anchorModel: monan,
+    candidateModel: monan,
+    candidateDates: ["2026-12-09 00z", "2026-12-08 00z"],
+  });
+
+  assert.equal(candidate.model.value, "MONAN");
+  assert.equal(candidate.frame.init, "2026-12-08 12z");
+  assert.equal(candidate.frame.forecastTime, "024");
+  assert.equal(candidate.validTime, "2026-12-09T12:00:00.000Z");
+});
+
 test("rejects a candidate without the reference region or product", async () => {
   const incompatibleModel = {
     ...brams08,
@@ -126,4 +142,68 @@ test("uses the next hidden frame as the comparison target", async () => {
 
 test("does not overwrite a fully visible four-frame layout", async () => {
   assert.equal(getComparisonTargetFrameId(4), null);
+});
+
+test("recognizes an aligned comparison", async () => {
+  const frames = [
+    anchorFrame,
+    {
+      ...anchorFrame,
+      id: 2,
+      model: "BRAMS08",
+      init: "2026-12-09 00z",
+    },
+  ];
+
+  assert.equal(
+    isComparisonAligned({
+      frames,
+      quantityFrames: 2,
+      comparison: {
+        active: true,
+        validTime: "2026-12-09T12:00:00.000Z",
+        frameIds: [1, 2],
+        product: "t_2m",
+        region: "ams",
+        city: null,
+      },
+    }),
+    true
+  );
+});
+
+test("rejects a comparison after a frame changes its valid time", async () => {
+  assert.equal(
+    isComparisonAligned({
+      frames: [anchorFrame, { ...anchorFrame, forecastTime: "015" }],
+      quantityFrames: 2,
+      comparison: {
+        active: true,
+        validTime: "2026-12-09T12:00:00.000Z",
+        frameIds: [1, 2],
+        product: "t_2m",
+        region: "ams",
+        city: null,
+      },
+    }),
+    false
+  );
+});
+
+test("rejects a comparison when one of its frames is hidden", async () => {
+  assert.equal(
+    isComparisonAligned({
+      frames: [anchorFrame, { ...anchorFrame }],
+      quantityFrames: 1,
+      comparison: {
+        active: true,
+        validTime: "2026-12-09T12:00:00.000Z",
+        frameIds: [1, 2],
+        product: "t_2m",
+        region: "ams",
+        city: null,
+      },
+    }),
+    false
+  );
 });

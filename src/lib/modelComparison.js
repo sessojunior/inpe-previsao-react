@@ -87,7 +87,6 @@ export function findComparisonCandidate({
     !anchorFrame ||
     !anchorModel ||
     !candidateModel ||
-    anchorModel.value === candidateModel.value ||
     anchorFrame.model !== anchorModel.value ||
     !anchorFrame.region ||
     !anchorFrame.init
@@ -131,7 +130,11 @@ export function findComparisonCandidate({
     }
   }
 
-  const match = matches[0];
+  const comparableMatches =
+    candidateModel.value === anchorModel.value
+      ? matches.filter((match) => match.init !== anchorFrame.init)
+      : matches;
+  const match = comparableMatches[0];
   if (!match) {
     return null;
   }
@@ -151,4 +154,36 @@ export function findComparisonCandidate({
       isPlaying: false,
     },
   };
+}
+
+export function isComparisonAligned({ frames, quantityFrames, comparison }) {
+  if (
+    !comparison?.active ||
+    !comparison.validTime ||
+    !Array.isArray(comparison.frameIds) ||
+    comparison.frameIds.length < 2
+  ) {
+    return false;
+  }
+
+  const frameIds = comparison.frameIds;
+  if (frameIds.some((id) => id > quantityFrames)) {
+    return false;
+  }
+
+  const comparisonFrames = frameIds.map((id) =>
+    frames.find((frame) => frame.id === id)
+  );
+  if (comparisonFrames.some((frame) => !frame)) {
+    return false;
+  }
+
+  return comparisonFrames.every(
+    (frame) =>
+      frame.product === comparison.product &&
+      frame.region === comparison.region &&
+      (frame.city ?? null) === (comparison.city ?? null) &&
+      getForecastValidTime(frame.init, frame.forecastTime) ===
+        comparison.validTime
+  );
 }

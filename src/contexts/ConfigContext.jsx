@@ -141,6 +141,9 @@ function sanitizeConfig(config, fallback) {
             frameIds: comparison.frameIds.filter((id) =>
               Number.isInteger(id)
             ),
+            product: comparison.product ?? null,
+            region: comparison.region ?? null,
+            city: comparison.city ?? null,
           }
         : fallback.comparison,
   };
@@ -169,9 +172,14 @@ export default function ConfigProvider({ children }) {
     initialRouteState.status !== "invalid"
   );
 
-  const [config, setConfig] = useState(() =>
-    sanitizeConfig(readJsonStorage("config"), initialConfig)
-  );
+  const [config, setConfig] = useState(() => {
+    const storedConfig = readJsonStorage("config") ?? {};
+
+    return sanitizeConfig(
+      { ...storedConfig, comparison: initialConfig.comparison },
+      initialConfig
+    );
+  });
   const [activeFrameId, setActiveFrameId] = useState(1);
   const [routeState, setRouteState] = useState(initialRouteState);
 
@@ -317,7 +325,11 @@ export default function ConfigProvider({ children }) {
 
   const updateLocalConfig = (config) => {
     const localConfig = sanitizeConfig(config, initialConfig);
-    localStorage.setItem("config", JSON.stringify(localConfig));
+    const persistedConfig = {
+      ...localConfig,
+      comparison: initialConfig.comparison,
+    };
+    localStorage.setItem("config", JSON.stringify(persistedConfig));
     setConfig(localConfig);
   };
 

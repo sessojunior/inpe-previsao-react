@@ -1,4 +1,4 @@
-import { useContext, useMemo, useState } from "react";
+import { useContext, useEffect, useMemo, useState } from "react";
 import { useQueries } from "@tanstack/react-query";
 import { BsArrowsFullscreen, BsBorderAll } from "react-icons/bs";
 import { TbColumns1, TbColumns2, TbColumns3 } from "react-icons/tb";
@@ -11,6 +11,7 @@ import {
   findComparisonCandidate,
   getComparisonTargetFrameId,
   getForecastValidTime,
+  isComparisonAligned,
 } from "../lib/modelComparison";
 import { findProduct } from "../lib/frameSelection";
 
@@ -119,9 +120,30 @@ export default function TopBar() {
 
   const datesLoading =
     comparisonOpen && dateQueries.some((query) => query.isPending);
-  const comparison = config.comparison?.active
+  const comparisonConfig = config.comparison?.active
     ? config.comparison
     : null;
+  const comparisonAligned = isComparisonAligned({
+    frames,
+    quantityFrames: config.quantityFrames,
+    comparison: comparisonConfig,
+  });
+  const comparison = comparisonAligned ? comparisonConfig : null;
+
+  useEffect(() => {
+    if (!comparisonConfig || comparisonAligned) {
+      return;
+    }
+
+    updateLocalConfig({
+      ...config,
+      comparison: {
+        active: false,
+        validTime: null,
+        frameIds: [],
+      },
+    });
+  }, [comparisonAligned, comparisonConfig, config, updateLocalConfig]);
 
   const handleFullScreen = () => {
     updateLocalConfig({
@@ -171,6 +193,9 @@ export default function TopBar() {
         active: true,
         validTime: candidate.validTime,
         frameIds,
+        product: activeFrame.product,
+        region: activeFrame.region,
+        city: activeFrame.city ?? null,
       },
     });
     setComparisonOpen(false);
