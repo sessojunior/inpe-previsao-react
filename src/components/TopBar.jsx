@@ -1,8 +1,13 @@
 import { useContext, useEffect, useMemo, useState } from "react";
 import { useQueries } from "@tanstack/react-query";
 import { BsArrowsFullscreen, BsBorderAll } from "react-icons/bs";
-import { TbColumns1, TbColumns2, TbColumns3 } from "react-icons/tb";
-import { FaBalanceScale, FaChevronRight, FaPause, FaPlay } from "react-icons/fa";
+import {
+  TbArrowsDiff,
+  TbColumns1,
+  TbColumns2,
+  TbColumns3,
+} from "react-icons/tb";
+import { FaChevronRight, FaPause, FaPlay } from "react-icons/fa";
 import { toast } from "react-toastify";
 
 import { ConfigContext } from "../contexts/config-context";
@@ -60,11 +65,6 @@ export default function TopBar() {
     "size-9 md:size-[38px] inline-flex justify-center items-center gap-2 rounded-full font-medium text-gray-700 hover:bg-blue-200 text-xs md:text-sm";
   const classButtonActive =
     "size-9 md:size-[38px] inline-flex justify-center items-center gap-2 rounded-full font-medium bg-blue-600 text-gray-50 hover:bg-blue-500 text-xs md:text-sm";
-  const classComparisonButton =
-    "inline-flex h-9 md:h-[38px] items-center justify-center gap-2 rounded-full px-3 font-medium text-gray-700 hover:bg-blue-200 text-xs md:text-sm";
-  const classComparisonButtonActive =
-    "inline-flex h-9 md:h-[38px] items-center justify-center gap-2 rounded-full px-3 font-medium bg-blue-600 text-gray-50 hover:bg-blue-500 text-xs md:text-sm";
-
   const visibleFrames = frames.slice(0, config.quantityFrames);
   const activeFrame =
     visibleFrames.find((frame) => frame.id === activeFrameId) ?? visibleFrames[0];
@@ -153,6 +153,7 @@ export default function TopBar() {
   };
 
   const handleQuantityFrames = ({ quantity }) => {
+    setComparisonOpen(false);
     updateLocalConfig({
       ...config,
       quantityFrames: quantity,
@@ -240,27 +241,37 @@ export default function TopBar() {
           <BsArrowsFullscreen />
         </button>
         <button
-          className={
-            comparisonOpen || comparison
-              ? classComparisonButtonActive
-              : classComparisonButton
-          }
+          className={comparisonOpen || comparison ? classButtonActive : classButton}
           onClick={() => setComparisonOpen((open) => !open)}
-          title="Encontrar modelos compatíveis para comparar pelo mesmo horário válido"
+          title="Comparar modelos pelo mesmo horário válido"
+          aria-label="Comparar modelos"
           aria-haspopup="dialog"
           aria-expanded={comparisonOpen}
+          aria-controls="model-comparison-menu"
         >
-          <FaBalanceScale />
-          <span>Comparar</span>
+          <TbArrowsDiff />
         </button>
 
         {comparisonOpen && (
-          <div className="absolute left-0 top-12 z-50 w-80 max-w-[calc(100vw-2rem)] rounded-md border border-gray-200 bg-white text-left shadow-lg">
+          <div
+            id="model-comparison-menu"
+            role="dialog"
+            aria-labelledby="model-comparison-title"
+            className="absolute left-0 top-12 z-50 w-80 max-w-[calc(100vw-2rem)] rounded-md border border-gray-200 bg-white text-left shadow-lg"
+          >
             <div className="border-b border-gray-200 p-4">
-              <p className="text-sm font-bold">Comparar este quadro</p>
+              <p id="model-comparison-title" className="text-sm font-bold">
+                Modelos para comparar
+              </p>
+              <p className="mt-1 text-xs text-gray-600">
+                Escolha um modelo para adicionar outro quadro com o mesmo horário válido.
+              </p>
               {canCompare ? (
                 <>
-                  <p className="mt-2 text-xs text-gray-700">
+                  <p className="mt-3 text-[11px] font-bold uppercase tracking-wide text-gray-500">
+                    Quadro de referência
+                  </p>
+                  <p className="mt-1 text-xs text-gray-700">
                     {anchorModel.label} · {anchorProduct.label || anchorProduct.value}
                   </p>
                   <p className="text-xs text-gray-600">
@@ -316,6 +327,7 @@ export default function TopBar() {
                   className="flex w-full items-center justify-between rounded-md p-3 text-left hover:bg-blue-50 disabled:cursor-not-allowed disabled:opacity-50"
                   onClick={() => handleAddComparison(candidate)}
                   disabled={!targetFrameId}
+                  aria-label={`Adicionar ${candidate.model.label} à comparação`}
                 >
                   <span>
                     <span className="block text-sm font-bold">
@@ -326,7 +338,10 @@ export default function TopBar() {
                       {Number(candidate.frame.forecastTime)}h
                     </span>
                   </span>
-                  <FaChevronRight className="text-gray-500" />
+                  <span className="ml-3 flex items-center gap-1 text-xs font-medium text-blue-700">
+                    Adicionar
+                    <FaChevronRight aria-hidden="true" />
+                  </span>
                 </button>
               ))}
             </div>
