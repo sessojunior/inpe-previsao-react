@@ -23,11 +23,9 @@ export default function DropDownConfig({
   setIsInputFocused,
 }) {
   const {
-    config,
     models,
     regions,
     cities,
-    updateLocalConfig,
     updateFrame,
   } = useContext(ConfigContext);
 
@@ -122,18 +120,11 @@ export default function DropDownConfig({
         product: nextProduct.value,
         region,
         forecastTime,
-        isPlaying: false,
         city,
         init: null,
       });
-      updateLocalConfig({
-        ...config,
-        framesWithImagesLoaded: [],
-        comparisonPlaybackSession: false,
-      });
     },
     [
-      config,
       frame.city,
       frame.forecastTime,
       frame.id,
@@ -143,7 +134,6 @@ export default function DropDownConfig({
       models,
       resetTimer,
       updateFrame,
-      updateLocalConfig,
     ]
   );
 
@@ -157,26 +147,18 @@ export default function DropDownConfig({
       );
       resetTimer(forecastTime);
       updateFrame(frame.id, {
-        isPlaying: false,
         city: id,
         region: null,
         forecastTime,
       });
-      updateLocalConfig({
-        ...config,
-        framesWithImagesLoaded: [],
-        comparisonPlaybackSession: false,
-      });
     },
     [
-      config,
       frame.id,
       frame.product,
       frame.forecastTime,
       model,
       resetTimer,
       updateFrame,
-      updateLocalConfig,
     ]
   );
 
@@ -192,24 +174,16 @@ export default function DropDownConfig({
       updateFrame(frame.id, {
         region: e.target.value,
         forecastTime,
-        isPlaying: false,
         city: null,
-      });
-      updateLocalConfig({
-        ...config,
-        framesWithImagesLoaded: [],
-        comparisonPlaybackSession: false,
       });
     },
     [
-      config,
       frame.id,
       frame.product,
       frame.forecastTime,
       model,
       resetTimer,
       updateFrame,
-      updateLocalConfig,
     ]
   );
 
@@ -232,22 +206,14 @@ export default function DropDownConfig({
         group: nextProduct.group,
         product: nextProduct.value,
         forecastTime,
-        isPlaying: false,
-      });
-      updateLocalConfig({
-        ...config,
-        framesWithImagesLoaded: [],
-        comparisonPlaybackSession: false,
       });
     },
     [
-      config,
       frame.forecastTime,
       frame.id,
       model,
       resetTimer,
       updateFrame,
-      updateLocalConfig,
     ]
   );
 
@@ -268,22 +234,14 @@ export default function DropDownConfig({
         product: product.value,
         group: product.group,
         forecastTime,
-        isPlaying: false,
-      });
-      updateLocalConfig({
-        ...config,
-        framesWithImagesLoaded: [],
-        comparisonPlaybackSession: false,
       });
     },
     [
-      config,
       frame.forecastTime,
       frame.id,
       model,
       resetTimer,
       updateFrame,
-      updateLocalConfig,
     ]
   );
 
@@ -301,23 +259,15 @@ export default function DropDownConfig({
       updateFrame(frame.id, {
         init: e.target.value,
         forecastTime,
-        isPlaying: false,
-      });
-      updateLocalConfig({
-        ...config,
-        framesWithImagesLoaded: [],
-        comparisonPlaybackSession: false,
       });
     },
     [
-      config,
       frame.id,
       frame.product,
       frame.forecastTime,
       model,
       resetTimer,
       updateFrame,
-      updateLocalConfig,
     ]
   );
 

@@ -17,6 +17,7 @@ export default function FrameImage({
   model,
   dates,
   loadingImages,
+  isFramePlaying = false,
   downloadImageUrl,
   setDownloadImageUrl,
   showComparisonToggle,
@@ -67,7 +68,6 @@ export default function FrameImage({
   const init = frame.init ?? dates[0];
   const { periodStart } = getForecastPeriod(model, product, init);
   const frameId = frame?.id;
-  const isFramePlaying = frame?.isPlaying;
   const year = init?.slice(0, 4);
   const month = init?.slice(5, 7);
   const day = init?.slice(8, 10);

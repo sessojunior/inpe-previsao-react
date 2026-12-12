@@ -20,7 +20,6 @@ import {
   getComparisonTargetFrameId,
   getComparisonFrameStatus,
   getForecastValidTime,
-  isComparisonAligned,
   removeFrameFromComparison,
   setComparisonReference,
 } from "../lib/modelComparison";
@@ -35,11 +34,12 @@ import ComparisonPlayIcon from "./ComparisonPlayIcon";
 import { useDismissOnOutside } from "../hooks/useDismissOnOutside";
 import {
   canStartComparisonPlayback,
-  getComparisonPlaybackButtonMode,
-  getComparisonSyncUpdate,
-  shouldKeepComparisonState,
+  synchronizeComparisonFrames,
   shouldShowComparisonPlaybackButton,
 } from "../lib/comparisonPlayback";
+import {
+  isPlaybackStatusActive,
+} from "../lib/playbackController";
 
 function formatValidTime(validTime) {
   if (!validTime) {
@@ -104,12 +104,14 @@ function getFrameStatusClass(status) {
 export default function TopBar() {
   const {
     config,
+    playbackState,
     frames,
     models,
-    startAllTimer,
-    pauseAllTimer,
-    startComparisonTimer,
-    pauseComparisonTimer,
+    startAllPlayback,
+    pauseAllPlayback,
+    startComparisonPlayback,
+    pauseComparisonPlayback,
+    stopComparisonPlayback,
     updateLocalConfig,
     updateLocalFrames,
     openPanel,
@@ -132,16 +134,14 @@ export default function TopBar() {
   const storedComparison = config.comparison?.active
     ? config.comparison
     : null;
-  const comparisonAligned = isComparisonAligned({
-    frames,
-    quantityFrames: config.quantityFrames,
-    comparison: storedComparison,
-    models,
-  });
-  const comparisonStateAvailable = shouldKeepComparisonState({
-    isAligned: comparisonAligned,
-    config,
-  });
+  const comparisonStateAvailable = Boolean(
+    storedComparison?.active &&
+      Array.isArray(storedComparison.frameIds) &&
+      storedComparison.frameIds.length >= 2 &&
+      storedComparison.frameIds.every((frameId) =>
+        visibleFrames.some((frame) => frame.id === frameId)
+      )
+  );
   const storedAnchorFrameId =
     storedComparison?.anchorFrameId ?? storedComparison?.frameIds?.[0];
   const referenceFrame =
@@ -212,9 +212,11 @@ export default function TopBar() {
     quantityFrames: config.quantityFrames,
     comparison,
     models,
+    syncWithReference: comparisonSyncWithReference,
   });
-  const isComparisonPlaying =
-    getComparisonPlaybackButtonMode(config) === "pause";
+  const isComparisonPlaying = isPlaybackStatusActive(
+    playbackState.comparison.status
+  );
   const hasActiveComparison = Boolean(storedComparison?.active && storedComparison.frameIds?.length >= 2);
   const showComparisonPlaybackButton = shouldShowComparisonPlaybackButton({
     hasComparison: hasActiveComparison,
@@ -267,6 +269,38 @@ export default function TopBar() {
   );
 
   useEffect(() => {
+    if (
+      !isComparisonPlaying ||
+      !comparisonSyncWithReference ||
+      !comparisonStateAvailable ||
+      !comparison
+    ) {
+      return;
+    }
+
+    const synchronizedFrames = synchronizeComparisonFrames({
+      frames,
+      models,
+      quantityFrames: config.quantityFrames,
+      comparison,
+      syncWithReference: comparisonSyncWithReference,
+    });
+
+    if (synchronizedFrames !== frames) {
+      updateLocalFrames(synchronizedFrames, { persist: true, syncUrl: false });
+    }
+  }, [
+    comparison,
+    comparisonStateAvailable,
+    comparisonSyncWithReference,
+    config.quantityFrames,
+    frames,
+    isComparisonPlaying,
+    models,
+    updateLocalFrames,
+  ]);
+
+  useEffect(() => {
     if (!comparisonConfig || comparisonStateAvailable) {
       return;
     }
@@ -278,9 +312,6 @@ export default function TopBar() {
         validTime: null,
         frameIds: [],
       },
-      isComparisonPlaying: false,
-      comparisonFramesWithImagesLoaded: [],
-      comparisonPlaybackSession: false,
     });
   }, [comparisonConfig, comparisonStateAvailable, config, updateLocalConfig]);
 
@@ -292,24 +323,20 @@ export default function TopBar() {
   };
 
   const handleComparisonSyncChange = () => {
-    updateLocalConfig(
-      getComparisonSyncUpdate({
-        config,
-        enabled: !comparisonSyncWithReference,
-      })
-    );
+    pauseComparisonPlayback();
+    updateLocalConfig({
+      ...config,
+      comparisonSyncWithReference: !comparisonSyncWithReference,
+    });
   };
 
   const handleQuantityFrames = ({ quantity }) => {
     setOpenPanel(null);
+    pauseAllPlayback();
+    stopComparisonPlayback();
     updateLocalConfig({
       ...config,
       quantityFrames: quantity,
-      isAllPlaying: false,
-      framesWithImagesLoaded: [],
-      isComparisonPlaying: false,
-      comparisonFramesWithImagesLoaded: [],
-      comparisonPlaybackSession: false,
       comparison: {
         active: false,
         validTime: null,
@@ -337,12 +364,12 @@ export default function TopBar() {
       targetFrameId,
     ].filter((id, index, values) => id && values.indexOf(id) === index);
 
+    pauseAllPlayback();
+    stopComparisonPlayback();
     updateLocalFrames(nextFrames, { persist: true, syncUrl: false });
     updateLocalConfig({
       ...config,
       quantityFrames: targetFrameId,
-      isAllPlaying: false,
-      framesWithImagesLoaded: [],
       comparison: {
         active: true,
         validTime: candidate.validTime,
@@ -357,9 +384,6 @@ export default function TopBar() {
         region: referenceFrame.region,
         city: referenceFrame.city ?? null,
       },
-      isComparisonPlaying: false,
-      comparisonFramesWithImagesLoaded: [],
-      comparisonPlaybackSession: false,
     });
     setOpenPanel(null);
     toast.success(
@@ -385,12 +409,11 @@ export default function TopBar() {
       return;
     }
 
+    pauseAllPlayback();
+    stopComparisonPlayback();
     updateLocalConfig({
       ...config,
       comparison: result.comparison,
-      isComparisonPlaying: false,
-      comparisonFramesWithImagesLoaded: [],
-      comparisonPlaybackSession: Boolean(result.comparison?.active),
     });
     toast.success(`${entry.model.label} incluído na comparação.`);
   };
@@ -408,14 +431,11 @@ export default function TopBar() {
       return;
     }
 
+    pauseAllPlayback();
+    stopComparisonPlayback();
     updateLocalConfig({
       ...config,
-      isAllPlaying: false,
-      framesWithImagesLoaded: [],
       comparison: result.comparison,
-      isComparisonPlaying: false,
-      comparisonFramesWithImagesLoaded: [],
-      comparisonPlaybackSession: Boolean(result.comparison?.active),
     });
     toast.success(`${entry.model.label} removido da comparação.`);
   };
@@ -443,19 +463,18 @@ export default function TopBar() {
       return;
     }
 
+    pauseAllPlayback();
+    stopComparisonPlayback();
     updateLocalConfig({
       ...config,
-      isAllPlaying: false,
-      framesWithImagesLoaded: [],
       comparison: result.comparison,
-      isComparisonPlaying: false,
-      comparisonFramesWithImagesLoaded: [],
-      comparisonPlaybackSession: Boolean(result.comparison?.active),
     });
     toast.success(`${entry.model.label} agora é o quadro de referência.`);
   };
 
   const handleExitComparison = () => {
+    pauseAllPlayback();
+    stopComparisonPlayback();
     updateLocalConfig({
       ...config,
       comparison: {
@@ -463,8 +482,6 @@ export default function TopBar() {
         validTime: null,
         frameIds: [],
       },
-      isComparisonPlaying: false,
-      comparisonFramesWithImagesLoaded: [],
     });
     setOpenPanel(null);
   };
@@ -475,10 +492,36 @@ export default function TopBar() {
       (frame) => frame.forecastTime !== null && frame.init !== null
     );
   const isAllPlaying =
-    config.isAllPlaying &&
-    config.framesWithImagesLoaded.length === config.quantityFrames &&
-    canPlayAll &&
-    visibleFrames.every((frame) => frame.isPlaying);
+    canPlayAll && isPlaybackStatusActive(playbackState.all.status);
+
+  const handleComparisonPlayback = () => {
+    if (isComparisonPlaying) {
+      pauseComparisonPlayback();
+      return;
+    }
+
+    const frameIds = (comparison?.frameIds ?? []).filter((frameId) =>
+      visibleFrames.some((frame) => frame.id === frameId)
+    );
+    if (frameIds.length < 2) {
+      return;
+    }
+
+    if (comparisonSyncWithReference) {
+      const synchronizedFrames = synchronizeComparisonFrames({
+        frames,
+        models,
+        quantityFrames: config.quantityFrames,
+        comparison,
+        syncWithReference: true,
+      });
+      if (synchronizedFrames !== frames) {
+        updateLocalFrames(synchronizedFrames, { persist: true, syncUrl: false });
+      }
+    }
+
+    startComparisonPlayback(frameIds);
+  };
 
   return (
     <header className="flex justify-start md:justify-between items-center px-4 w-full h-16 bg-gray-100 border border-y-gray-300">
@@ -501,7 +544,7 @@ export default function TopBar() {
               togglePanel(currentPanel, COMPARISON_PANEL_ID)
             )
           }
-          title="Comparar modelos pelo mesmo horário válido"
+          title="Comparar modelos pela previsão sincronizada"
           aria-label="Comparar modelos"
           aria-haspopup="dialog"
           aria-expanded={comparisonOpen}
@@ -517,9 +560,7 @@ export default function TopBar() {
             disabled={comparisonPlaybackDisabled}
             aria-disabled={comparisonPlaybackDisabled}
             onClick={
-              isComparisonPlaying
-                ? pauseComparisonTimer
-                : startComparisonTimer
+              handleComparisonPlayback
             }
             title={
               isComparisonPlaying
@@ -548,7 +589,7 @@ export default function TopBar() {
                 Modelos para comparar
               </p>
               <p className="mt-1 text-xs text-gray-600">
-                Escolha um modelo para adicionar outro quadro com o mesmo horário válido.
+                Escolha um modelo para adicionar outro quadro à comparação.
               </p>
               {canCompare ? (
                 <>
@@ -577,7 +618,9 @@ export default function TopBar() {
               <div className="border-b border-gray-200 bg-blue-50 p-4 text-xs">
                 <p className="font-bold text-blue-900">Comparação ativa</p>
                 <p className="text-blue-800">
-                  Horário comum: {formatValidTime(anchorValidTime ?? comparison.validTime)}
+                  {comparisonSyncWithReference
+                    ? `Avanço da referência: +${Number(referenceFrame.forecastTime)}h`
+                    : "Horários independentes"}
                 </p>
                 <div className="mt-3 flex items-center justify-between gap-3 rounded-md border border-blue-100 bg-white p-3">
                   <div className="min-w-0 pr-2">
@@ -591,8 +634,9 @@ export default function TopBar() {
                       id="comparison-sync-description"
                       className="mt-1 text-[11px] leading-4 text-blue-800"
                     >
-                      Usa o horário e o intervalo da referência para atualizar
-                      todos os quadros no mesmo horário válido.
+                      {comparisonSyncWithReference
+                        ? "Durante a animação, usa o horário e o intervalo da referência para avançar todos os quadros. Cada modelo mantém sua própria rodada."
+                        : "Cada quadro usa seu próprio horário e intervalo, sem exigir o mesmo horário válido."}
                     </p>
                   </div>
                   <button
@@ -803,7 +847,7 @@ export default function TopBar() {
             {isAllPlaying ? (
               <button
                 className={classButtonActive}
-                onClick={pauseAllTimer}
+                onClick={pauseAllPlayback}
                 title="Pausar a animação de todos os quadros"
               >
                 <FaPause className={classIcon} />
@@ -811,7 +855,9 @@ export default function TopBar() {
             ) : (
               <button
                 className={classButton}
-                onClick={startAllTimer}
+                onClick={() =>
+                  startAllPlayback(visibleFrames.map((frame) => frame.id))
+                }
                 title="Iniciar animação de todos os quadros, desde o início, de forma sincronizada"
               >
                 <FaPlay className={classIcon} />

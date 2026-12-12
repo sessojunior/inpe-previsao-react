@@ -305,7 +305,6 @@ export function inspectFramePathname(models, pathname) {
           ? product.forecastTime
           : model.forecastTime,
       init: parseInitSlug(initSlug),
-      isPlaying: false,
     },
   };
 }

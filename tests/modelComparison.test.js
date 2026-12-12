@@ -107,7 +107,6 @@ test("finds another model step with the same valid time", async () => {
     city: null,
     init: "2026-12-09 00z",
     forecastTime: "012",
-    isPlaying: false,
   });
   assert.equal(candidate.validTime, "2026-12-09T12:00:00.000Z");
 });

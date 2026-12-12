@@ -13,9 +13,6 @@ import {
   getForecastDatesViewState,
 } from "../lib/forecastQueries";
 import {
-  shouldKeepComparisonState,
-} from "../lib/comparisonPlayback";
-import {
   COMPARED_FRAME_CLASS,
   getComparisonToggleFrameIds,
   isFrameInComparison,
@@ -23,20 +20,23 @@ import {
 import {
   addFrameToComparison,
   getComparisonFrameStatus,
-  isComparisonAligned,
   removeFrameFromComparison,
   removeVisibleFrame,
 } from "../lib/modelComparison";
+import { getFramePlayback } from "../lib/playbackController";
 
 export default function Frame({ id }) {
   const {
     config,
+    playbackState,
     models,
     frames,
     resetFrames,
     updateFrame,
     updateLocalFrames,
     updateLocalConfig,
+    pauseAllPlayback,
+    stopComparisonPlayback,
     activeFrameId,
     setActiveFrameId,
   } =
@@ -110,16 +110,17 @@ export default function Frame({ id }) {
   const storedComparison = config.comparison?.active
     ? config.comparison
     : null;
-  const comparisonAligned = isComparisonAligned({
-    frames,
-    quantityFrames: config.quantityFrames,
-    comparison: storedComparison,
-    models,
-  });
-  const comparisonStateAvailable = shouldKeepComparisonState({
-    isAligned: comparisonAligned,
-    config,
-  });
+  const comparisonStateAvailable = Boolean(
+    storedComparison?.active &&
+      Array.isArray(storedComparison.frameIds) &&
+      storedComparison.frameIds.length >= 2 &&
+      storedComparison.frameIds.every((frameId) =>
+        frames.some(
+          (visibleFrame) =>
+            visibleFrame.id === frameId && frameId <= config.quantityFrames
+        )
+      )
+  );
   const comparison = comparisonStateAvailable ? storedComparison : null;
   const referenceFrame =
     frames.find((item) => item.id === (comparison?.anchorFrameId ?? 1)) ??
@@ -176,13 +177,10 @@ export default function Frame({ id }) {
       return;
     }
 
+    pauseAllPlayback();
+    stopComparisonPlayback();
     updateLocalConfig({
       ...config,
-      isAllPlaying: false,
-      framesWithImagesLoaded: [],
-      isComparisonPlaying: false,
-      comparisonFramesWithImagesLoaded: [],
-      comparisonPlaybackSession: Boolean(result.comparison?.active),
       comparison: result.comparison,
     });
   }, [
@@ -196,6 +194,8 @@ export default function Frame({ id }) {
     referenceFrame,
     referenceModel,
     showComparisonToggle,
+    pauseAllPlayback,
+    stopComparisonPlayback,
     updateLocalConfig,
   ]);
 
@@ -211,16 +211,13 @@ export default function Frame({ id }) {
       return;
     }
 
+    pauseAllPlayback();
+    stopComparisonPlayback();
     setActiveFrameId(Math.min(activeFrameId, result.quantityFrames));
     updateLocalFrames(result.frames, { persist: true, syncUrl: false });
     updateLocalConfig({
       ...config,
       quantityFrames: result.quantityFrames,
-      isAllPlaying: false,
-      framesWithImagesLoaded: [],
-      isComparisonPlaying: false,
-      comparisonFramesWithImagesLoaded: [],
-      comparisonPlaybackSession: false,
       comparison: result.comparison,
     });
   }, [
@@ -229,7 +226,9 @@ export default function Frame({ id }) {
     config,
     frames,
     id,
+    pauseAllPlayback,
     setActiveFrameId,
+    stopComparisonPlayback,
     updateLocalConfig,
     updateLocalFrames,
   ]);
@@ -253,6 +252,7 @@ export default function Frame({ id }) {
     classFrame = "border-r border-b border-gray-r-300";
   }
   const isCompared = isFrameInComparison(id, comparison);
+  const isFramePlaying = getFramePlayback(playbackState, id).status === "playing";
   const frameSurfaceClass = isCompared
     ? COMPARED_FRAME_CLASS
     : "hover:bg-gray-50";
@@ -277,6 +277,7 @@ export default function Frame({ id }) {
         model={model}
         dates={dates}
         loadingImages={loadingImages}
+        isFramePlaying={isFramePlaying}
         downloadImageUrl={downloadImageUrl}
         setDownloadImageUrl={setDownloadImageUrl}
         showComparisonToggle={showComparisonToggle}

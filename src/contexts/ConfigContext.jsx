@@ -20,6 +20,20 @@ import {
   resolveRegion,
 } from "../lib/frameSelection";
 import { FRAME_LAYOUTS, MAX_FRAME_COUNT } from "../lib/frameLayout";
+import { synchronizeComparisonFrames } from "../lib/comparisonPlayback";
+import {
+  commitIndividualPlayback as commitIndividualPlaybackState,
+  createPlaybackState,
+  markAllFrameLoaded as markAllFrameLoadedState,
+  markComparisonFrameLoaded as markComparisonFrameLoadedState,
+  pauseAllPlayback as pauseAllPlaybackState,
+  pauseComparisonPlayback as pauseComparisonPlaybackState,
+  pauseIndividualPlayback as pauseIndividualPlaybackState,
+  requestIndividualPlayback as requestIndividualPlaybackState,
+  startAllPlayback as startAllPlaybackState,
+  startComparisonPlayback as startComparisonPlaybackState,
+  stopComparisonPlayback as stopComparisonPlaybackState,
+} from "../lib/playbackController";
 
 function buildDefaultFrame(model, id) {
   const product = findProductForSelection(model, {
@@ -40,7 +54,6 @@ function buildDefaultFrame(model, id) {
       ? null
       : resolveCity(model, product, model.default?.product?.city, null),
     forecastTime: resolveForecastTime(model, product, null),
-    isPlaying: false,
     init: null,
   };
 }
@@ -98,7 +111,6 @@ function normalizeFrame(frame, models, fallbackFrame) {
       baseFrame.forecastTime,
       frame?.init
     ),
-    isPlaying: Boolean(frame?.isPlaying),
     init: isValidForecastInit(frame?.init) ? frame.init : null,
   };
 }
@@ -134,11 +146,6 @@ function sanitizeConfig(config, fallback) {
         ? config.showHeaderFooter
         : fallback.showHeaderFooter,
     quantityFrames,
-    isAllPlaying: false,
-    framesWithImagesLoaded: [],
-    isComparisonPlaying: false,
-    comparisonFramesWithImagesLoaded: [],
-    comparisonPlaybackSession: Boolean(config?.comparisonPlaybackSession),
     comparisonSyncWithReference:
       typeof config?.comparisonSyncWithReference === "boolean"
         ? config.comparisonSyncWithReference
@@ -178,11 +185,6 @@ export default function ConfigProvider({ children }) {
   const initialConfig = {
     showHeaderFooter: jsonAppConfig.defaults?.showHeaderFooter ?? true,
     quantityFrames: jsonAppConfig.defaults?.quantityFrames ?? 1,
-    isAllPlaying: false, // Se todos os frames estão em play
-    framesWithImagesLoaded: [], // Array para armazenar os IDs dos frames que já pré-carregaram as imagens
-    isComparisonPlaying: false,
-    comparisonFramesWithImagesLoaded: [],
-    comparisonPlaybackSession: false,
     comparisonSyncWithReference: true,
     comparison: {
       active: false,
@@ -208,6 +210,112 @@ export default function ConfigProvider({ children }) {
       initialConfig
     );
   });
+  const configRef = useRef(config);
+
+  useEffect(() => {
+    configRef.current = config;
+  }, [config]);
+
+  const getCurrentConfig = useCallback(() => configRef.current, []);
+  const [playbackState, setPlaybackState] = useState(() =>
+    createPlaybackState(
+      Array.from({ length: MAX_FRAME_COUNT }, (_, index) => index + 1)
+    )
+  );
+  const playbackStateRef = useRef(playbackState);
+
+  useEffect(() => {
+    playbackStateRef.current = playbackState;
+  }, [playbackState]);
+
+  const applyPlaybackTransition = useCallback((transition) => {
+    const result = transition(playbackStateRef.current);
+    if (result.state !== playbackStateRef.current) {
+      playbackStateRef.current = result.state;
+      setPlaybackState(result.state);
+    }
+    return result;
+  }, []);
+
+  const requestIndividualPlayback = useCallback(
+    (frameId) =>
+      applyPlaybackTransition((state) =>
+        requestIndividualPlaybackState(state, frameId)
+      ),
+    [applyPlaybackTransition]
+  );
+
+  const commitIndividualPlayback = useCallback(
+    (payload) =>
+      applyPlaybackTransition((state) => ({
+        state: commitIndividualPlaybackState(state, payload),
+      })),
+    [applyPlaybackTransition]
+  );
+
+  const pauseIndividualPlayback = useCallback(
+    (frameId) =>
+      applyPlaybackTransition((state) => ({
+        state: pauseIndividualPlaybackState(state, frameId),
+      })),
+    [applyPlaybackTransition]
+  );
+
+  const startComparisonPlayback = useCallback(
+    (frameIds) =>
+      applyPlaybackTransition((state) =>
+        startComparisonPlaybackState(state, frameIds)
+      ),
+    [applyPlaybackTransition]
+  );
+
+  const markComparisonFrameLoaded = useCallback(
+    (payload) =>
+      applyPlaybackTransition((state) => ({
+        state: markComparisonFrameLoadedState(state, payload),
+      })),
+    [applyPlaybackTransition]
+  );
+
+  const pauseComparisonPlayback = useCallback(
+    () =>
+      applyPlaybackTransition((state) => ({
+        state: pauseComparisonPlaybackState(state),
+      })),
+    [applyPlaybackTransition]
+  );
+
+  const stopComparisonPlayback = useCallback(
+    () =>
+      applyPlaybackTransition((state) => ({
+        state: stopComparisonPlaybackState(state),
+      })),
+    [applyPlaybackTransition]
+  );
+
+  const startAllPlayback = useCallback(
+    (frameIds) =>
+      applyPlaybackTransition((state) =>
+        startAllPlaybackState(state, frameIds)
+      ),
+    [applyPlaybackTransition]
+  );
+
+  const markAllFrameLoaded = useCallback(
+    (payload) =>
+      applyPlaybackTransition((state) => ({
+        state: markAllFrameLoadedState(state, payload),
+      })),
+    [applyPlaybackTransition]
+  );
+
+  const pauseAllPlayback = useCallback(
+    () =>
+      applyPlaybackTransition((state) => ({
+        state: pauseAllPlaybackState(state),
+      })),
+    [applyPlaybackTransition]
+  );
   const [openPanel, setOpenPanel] = useState(null);
   const [activeFrameId, setActiveFrameId] = useState(1);
   const [routeState, setRouteState] = useState(initialRouteState);
@@ -357,7 +465,6 @@ export default function ConfigProvider({ children }) {
     const persistedConfig = {
       ...localConfig,
       comparison: initialConfig.comparison,
-      comparisonPlaybackSession: false,
     };
     localStorage.setItem("config", JSON.stringify(persistedConfig));
     setConfig(localConfig);
@@ -375,88 +482,49 @@ export default function ConfigProvider({ children }) {
     replaceFrames(normalizedFrames, options);
   };
 
+  // Compatibilidade para chamadas antigas: os componentes novos usam as
+  // transições nomeadas abaixo, mas estes aliases mantêm o teclado e integrações
+  // externas sem reintroduzir estado de animação dentro de `config`.
   const startAllTimer = () => {
-    console.log("startAllTimer");
-    updateLocalConfig({
-      ...config,
-      isAllPlaying: false, // Manter false no localStorage
-      framesWithImagesLoaded: [], // Manter vazio no localStorage
-      isComparisonPlaying: false,
-      comparisonFramesWithImagesLoaded: [],
-      comparisonPlaybackSession: false,
-    });
-    setConfig((currentConfig) => ({
-      ...currentConfig,
-      isAllPlaying: true,
-      framesWithImagesLoaded: [],
-      isComparisonPlaying: false,
-      comparisonFramesWithImagesLoaded: [],
-      comparisonPlaybackSession: false,
-    }));
+    const currentConfig = configRef.current;
+    const frameIds = framesRef.current
+      .slice(0, currentConfig.quantityFrames)
+      .map((frame) => frame.id);
+    return startAllPlayback(frameIds);
   };
 
-  const pauseAllTimer = () => {
-    replaceFrames(
-      framesRef.current.map((frame) => ({ ...frame, isPlaying: false })),
-      { persist: false, syncUrl: false }
-    );
-    updateLocalConfig({
-      ...config,
-      isAllPlaying: false,
-      framesWithImagesLoaded: [],
-      isComparisonPlaying: false,
-      comparisonFramesWithImagesLoaded: [],
-      comparisonPlaybackSession: false,
-    });
-  };
+  const pauseAllTimer = () => pauseAllPlayback();
 
   const startComparisonTimer = () => {
-    if (!config.comparison?.active || config.comparison.frameIds?.length < 2) {
-      return;
+    const currentConfig = configRef.current;
+    const frameIds = (currentConfig.comparison?.frameIds ?? []).filter(
+      (frameId) => frameId <= currentConfig.quantityFrames
+    );
+    if (frameIds.length < 2) {
+      return { accepted: false, state: playbackStateRef.current };
     }
 
-    updateLocalConfig({
-      ...config,
-      isAllPlaying: false,
-      framesWithImagesLoaded: [],
-      isComparisonPlaying: false,
-      comparisonFramesWithImagesLoaded: [],
-      comparisonPlaybackSession: true,
+    const synchronizedFrames = synchronizeComparisonFrames({
+      frames: framesRef.current,
+      models,
+      quantityFrames: currentConfig.quantityFrames,
+      comparison: currentConfig.comparison,
+      syncWithReference: currentConfig.comparisonSyncWithReference !== false,
     });
-    setConfig((currentConfig) => ({
-      ...currentConfig,
-      isAllPlaying: false,
-      framesWithImagesLoaded: [],
-      isComparisonPlaying: true,
-      comparisonFramesWithImagesLoaded: [],
-      comparisonPlaybackSession: true,
-    }));
+    if (synchronizedFrames !== framesRef.current) {
+      replaceFrames(synchronizedFrames, { persist: true, syncUrl: false });
+    }
+
+    return startComparisonPlayback(frameIds);
   };
 
-  const pauseComparisonTimer = () => {
-    const comparisonFrameIds = new Set(config.comparison?.frameIds ?? []);
-    replaceFrames(
-      framesRef.current.map((frame) =>
-        comparisonFrameIds.has(frame.id)
-          ? { ...frame, isPlaying: false }
-          : frame
-      ),
-      { persist: false, syncUrl: false }
-    );
-    updateLocalConfig({
-      ...config,
-      isAllPlaying: false,
-      framesWithImagesLoaded: [],
-      isComparisonPlaying: false,
-      comparisonFramesWithImagesLoaded: [],
-      comparisonPlaybackSession: Boolean(config.comparison?.active),
-    });
-  };
+  const pauseComparisonTimer = () => pauseComparisonPlayback();
 
   return (
     <ConfigContext.Provider
       value={{
         config,
+        playbackState,
         setConfig,
         openPanel,
         setOpenPanel,
@@ -477,6 +545,17 @@ export default function ConfigProvider({ children }) {
         updateFrame,
         updateLocalFrames,
         updateLocalConfig,
+        getCurrentConfig,
+        requestIndividualPlayback,
+        commitIndividualPlayback,
+        pauseIndividualPlayback,
+        startComparisonPlayback,
+        markComparisonFrameLoaded,
+        pauseComparisonPlayback,
+        stopComparisonPlayback,
+        startAllPlayback,
+        markAllFrameLoaded,
+        pauseAllPlayback,
         resetFrames,
       }}
     >

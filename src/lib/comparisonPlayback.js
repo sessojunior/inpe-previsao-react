@@ -84,6 +84,7 @@ export function canStartComparisonPlayback({
   quantityFrames,
   comparison,
   models = [],
+  syncWithReference = true,
 }) {
   const frameIds = getComparisonFrameIds({
     frames,
@@ -96,30 +97,52 @@ export function canStartComparisonPlayback({
   }
 
   const frameById = new Map(frames.map((frame) => [frame.id, frame]));
+  const referenceFrameId =
+    comparison.anchorFrameId ?? frameIds[0] ?? null;
+  const referenceFrame = frameById.get(referenceFrameId);
+  if (!referenceFrame) {
+    return false;
+  }
+
+  const hasCommonSelection = frameIds.every((frameId) => {
+    const frame = frameById.get(frameId);
+    return Boolean(
+      frame &&
+        frame.product === referenceFrame.product &&
+        frame.region === referenceFrame.region &&
+        (frame.city ?? null) === (referenceFrame.city ?? null)
+    );
+  });
+  if (!hasCommonSelection) {
+    return false;
+  }
 
   if (Array.isArray(models) && models.length > 0) {
     const modelByValue = new Map(models.map((model) => [model.value, model]));
-    const referenceFrame = frameById.get(comparison.anchorFrameId ?? frameIds[0]);
-    const referenceValidTime = getForecastValidTime(
-      referenceFrame?.init,
-      referenceFrame?.forecastTime
-    );
-
-    if (!referenceValidTime) {
-      return false;
-    }
-
+    const referenceForecastTime = referenceFrame?.forecastTime;
     return frameIds.every((frameId) => {
       const frame = frameById.get(frameId);
       const model = modelByValue.get(frame?.model);
-      return Boolean(
-        frame &&
-          model &&
-          getComparisonFrameForecastTime({
+      if (!frame || !model) {
+        return false;
+      }
+
+      if (syncWithReference) {
+        return Boolean(
+          getComparisonFrameForecastTimeByReference({
             frame,
             model,
-            validTime: referenceValidTime,
+            referenceForecastTime,
           })
+        );
+      }
+
+      const validTime = getForecastValidTime(
+        frame?.init,
+        frame?.forecastTime
+      );
+      return Boolean(
+        getComparisonFrameForecastTime({ frame, model, validTime })
       );
     });
   }
@@ -140,6 +163,7 @@ export function areComparisonFramesReady({
   comparison,
   loadedFrameIds = [],
   models = [],
+  syncWithReference = true,
 }) {
   if (
     !canStartComparisonPlayback({
@@ -147,6 +171,7 @@ export function areComparisonFramesReady({
       quantityFrames,
       comparison,
       models,
+      syncWithReference,
     })
   ) {
     return false;
@@ -167,6 +192,7 @@ export function isComparisonPlaybackActive({
   quantityFrames,
   comparison,
   models = [],
+  syncWithReference = config?.comparisonSyncWithReference !== false,
 }) {
   if (!config?.isComparisonPlaying) {
     return false;
@@ -184,6 +210,7 @@ export function isComparisonPlaybackActive({
       comparison,
       loadedFrameIds: config.comparisonFramesWithImagesLoaded,
       models,
+      syncWithReference,
     })
   ) {
     return false;
@@ -265,7 +292,9 @@ export function getAnimationFrameState({
   frameIsPlaying = false,
 }) {
   const animationActive = Boolean(
-    animationMode || isAllPlaying || isComparisonPlaying
+    isAllPlaying ||
+      isComparisonPlaying ||
+      (animationMode === "individual" && isPlaying)
   );
   const nextIsPlaying = animationActive ? Boolean(isPlaying) : false;
 
@@ -289,6 +318,38 @@ export function shouldStopComparisonAnimation({
   return !isComparisonPlaying || !isComparisonFrame;
 }
 
+export function shouldStopIndividualAnimationForComparison({
+  isComparisonFrame = false,
+  comparisonPlaybackSession = false,
+  isComparisonPlaying = false,
+  animationMode = null,
+}) {
+  return Boolean(
+    isComparisonFrame &&
+      (comparisonPlaybackSession || isComparisonPlaying) &&
+      animationMode === "individual"
+  );
+}
+
+export function canCommitIndividualAnimationStart({
+  isRequestCurrent = false,
+  isMounted = false,
+  isAllPlaying = false,
+  isComparisonFrame = false,
+  isComparisonPlaying = false,
+  comparisonPlaybackSession = false,
+}) {
+  return Boolean(
+    isRequestCurrent &&
+      isMounted &&
+      !isAllPlaying &&
+      !(
+        isComparisonFrame &&
+        (isComparisonPlaying || comparisonPlaybackSession)
+      )
+  );
+}
+
 export function isAnimationSessionCurrent({ sessionId, currentSessionId }) {
   return sessionId === currentSessionId;
 }
@@ -303,6 +364,97 @@ export function getComparisonFrameForecastTime({ frame, model, validTime }) {
       (forecastTime) => getForecastValidTime(frame.init, forecastTime) === validTime
     ) ?? null
   );
+}
+
+export function getComparisonFrameForecastTimeByReference({
+  frame,
+  model,
+  referenceForecastTime,
+}) {
+  if (!frame?.init || !model) {
+    return null;
+  }
+
+  const referenceHours = Number(referenceForecastTime);
+  if (!Number.isFinite(referenceHours)) {
+    return null;
+  }
+
+  const forecastHours = getFrameForecastHours(frame, model);
+  if (forecastHours.length === 0) {
+    return null;
+  }
+
+  const exactForecastTime = forecastHours.find(
+    (forecastTime) => Number(forecastTime) === referenceHours
+  );
+  if (exactForecastTime) {
+    return exactForecastTime;
+  }
+
+  return (
+    forecastHours.find(
+      (forecastTime) => Number(forecastTime) > referenceHours
+    ) ?? forecastHours[forecastHours.length - 1]
+  );
+}
+
+export function synchronizeComparisonFrames({
+  frames = [],
+  models = [],
+  quantityFrames = frames.length,
+  comparison,
+  syncWithReference = true,
+}) {
+  if (
+    !syncWithReference ||
+    !comparison?.active ||
+    !Array.isArray(comparison.frameIds) ||
+    comparison.frameIds.length < 2
+  ) {
+    return frames;
+  }
+
+  const frameIds = getComparisonFrameIds({
+    frames,
+    quantityFrames,
+    comparison,
+  });
+  if (frameIds.length < 2) {
+    return frames;
+  }
+  const referenceFrameId = comparison.anchorFrameId ?? frameIds[0];
+  const referenceFrame = frames.find((frame) => frame.id === referenceFrameId);
+  const modelByValue = new Map(models.map((model) => [model.value, model]));
+
+  if (!referenceFrame || modelByValue.size === 0) {
+    return frames;
+  }
+
+  let changed = false;
+  const nextFrames = frames.map((frame) => {
+    if (!frameIds.includes(frame.id) || frame.id === referenceFrameId) {
+      return frame;
+    }
+
+    const nextForecastTime = getComparisonFrameForecastTimeByReference({
+      frame,
+      model: modelByValue.get(frame.model),
+      referenceForecastTime: referenceFrame.forecastTime,
+    });
+
+    if (!nextForecastTime || nextForecastTime === frame.forecastTime) {
+      return frame;
+    }
+
+    changed = true;
+    return {
+      ...frame,
+      forecastTime: nextForecastTime,
+    };
+  });
+
+  return changed ? nextFrames : frames;
 }
 
 export function getNextComparisonForecastTime({
@@ -334,28 +486,9 @@ export function getNextComparisonForecastTime({
 
   const currentIndex = referenceHours.indexOf(currentForecastTime);
   const startIndex = currentIndex < 0 ? -1 : currentIndex;
-
-  for (let offset = 1; offset <= referenceHours.length; offset += 1) {
-    const candidateForecastTime =
-      referenceHours[(startIndex + offset) % referenceHours.length];
-    const validTime = getForecastValidTime(
-      referenceFrame?.init,
-      candidateForecastTime
-    );
-
-    if (
-      validTime &&
-      frameIds.every((frameId) =>
-        getComparisonFrameForecastTime({
-          frame: frameById.get(frameId),
-          model: modelByValue.get(frameById.get(frameId)?.model),
-          validTime,
-        })
-      )
-    ) {
-      return candidateForecastTime;
-    }
-  }
-
-  return currentForecastTime ?? null;
+  return (
+    referenceHours[(startIndex + 1) % referenceHours.length] ??
+    currentForecastTime ??
+    null
+  );
 }

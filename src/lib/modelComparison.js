@@ -197,7 +197,6 @@ export function findComparisonCandidate({
       city: null,
       init: match.init,
       forecastTime: match.forecastTime,
-      isPlaying: false,
     },
   };
 }

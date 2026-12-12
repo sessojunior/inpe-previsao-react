@@ -5,6 +5,10 @@ export function getForecastValidTime(init, forecastTime) {
     return null;
   }
 
+  if (forecastTime === null || forecastTime === undefined || forecastTime === "") {
+    return null;
+  }
+
   const forecastHours = Number(forecastTime);
   if (!Number.isFinite(forecastHours)) {
     return null;

@@ -13,10 +13,14 @@ import {
   shouldRunComparisonAnimation,
   shouldStartComparisonAnimation,
   shouldStopComparisonAnimation,
+  shouldStopIndividualAnimationForComparison,
+  canCommitIndividualAnimationStart,
   isAnimationSessionCurrent,
   getComparisonFrameForecastTime,
+  getComparisonFrameForecastTimeByReference,
   getNextComparisonForecastTime,
   getComparisonSyncUpdate,
+  synchronizeComparisonFrames,
   getAnimationFrameState,
 } from "../src/lib/comparisonPlayback.js";
 
@@ -137,7 +141,7 @@ test("requires at least two valid comparison frames before playback", () => {
   );
 });
 
-test("requires every compared model to represent the current reference target", () => {
+test("allows different initialization dates when reference synchronization is enabled", () => {
   const framesWithUnavailableTarget = [
     {
       ...comparisonFramesWithDifferentRuns[0],
@@ -153,7 +157,7 @@ test("requires every compared model to represent the current reference target", 
       comparison: { active: true, frameIds: [1, 2], anchorFrameId: 1 },
       models: comparisonModels,
     }),
-    false
+    true
   );
 
   assert.equal(
@@ -168,6 +172,99 @@ test("requires every compared model to represent the current reference target", 
       quantityFrames: 2,
       comparison: { active: true, frameIds: [1, 2], anchorFrameId: 1 },
       models: comparisonModels,
+    }),
+    true
+  );
+});
+
+test("does not block comparison when a non-reference frame has another or missing hour", () => {
+  const framesWithAnotherHour = [
+    { ...comparisonFramesWithDifferentRuns[0], forecastTime: "000" },
+    { ...comparisonFramesWithDifferentRuns[1], forecastTime: null },
+  ];
+  const comparisonWithReference = {
+    active: true,
+    frameIds: [1, 2],
+    anchorFrameId: 1,
+  };
+
+  assert.equal(
+    canStartComparisonPlayback({
+      frames: framesWithAnotherHour,
+      quantityFrames: 2,
+      comparison: comparisonWithReference,
+      models: comparisonModels,
+      syncWithReference: true,
+    }),
+    true
+  );
+  assert.equal(
+    canStartComparisonPlayback({
+      frames: framesWithAnotherHour,
+      quantityFrames: 2,
+      comparison: comparisonWithReference,
+      models: comparisonModels,
+      syncWithReference: false,
+    }),
+    false
+  );
+});
+
+test("rejects a selected frame after its product or region diverges", () => {
+  const framesWithDifferentSelection = [
+    {
+      ...comparisonFramesWithDifferentRuns[0],
+      product: "t_2m",
+      region: "ams",
+      city: null,
+    },
+    {
+      ...comparisonFramesWithDifferentRuns[1],
+      product: "precip",
+      region: "sul",
+      city: null,
+    },
+  ];
+
+  assert.equal(
+    canStartComparisonPlayback({
+      frames: framesWithDifferentSelection,
+      quantityFrames: 2,
+      comparison: {
+        active: true,
+        frameIds: [1, 2],
+        anchorFrameId: 1,
+      },
+    }),
+    false
+  );
+});
+
+test("allows independent comparison playback when reference synchronization is disabled", () => {
+  const comparisonWithDifferentTargets = {
+    active: true,
+    frameIds: [1, 2],
+    anchorFrameId: 1,
+  };
+
+  assert.equal(
+    canStartComparisonPlayback({
+      frames: comparisonFramesWithDifferentRuns,
+      quantityFrames: 2,
+      comparison: comparisonWithDifferentTargets,
+      models: comparisonModels,
+      syncWithReference: false,
+    }),
+    true
+  );
+
+  assert.equal(
+    canStartComparisonPlayback({
+      frames: comparisonFramesWithDifferentRuns,
+      quantityFrames: 2,
+      comparison: comparisonWithDifferentTargets,
+      models: comparisonModels,
+      syncWithReference: true,
     }),
     true
   );
@@ -365,6 +462,19 @@ test("does not write playing state back after a playback mode has been paused", 
 
   assert.deepEqual(
     getAnimationFrameState({
+      animationMode: "comparison",
+      isAllPlaying: false,
+      isComparisonPlaying: false,
+      isPlaying: true,
+      forecastTime: "006",
+      frameForecastTime: "006",
+      frameIsPlaying: false,
+    }),
+    { shouldSync: false, isPlaying: false }
+  );
+
+  assert.deepEqual(
+    getAnimationFrameState({
       animationMode: "individual",
       isPlaying: true,
       forecastTime: "006",
@@ -418,6 +528,98 @@ test("stops every comparison frame when the shared comparison state is paused", 
   );
 });
 
+test("stops an individual interval when its frame enters a comparison session", () => {
+  assert.equal(
+    shouldStopIndividualAnimationForComparison({
+      isComparisonFrame: true,
+      comparisonPlaybackSession: true,
+      animationMode: "individual",
+    }),
+    true
+  );
+  assert.equal(
+    shouldStopIndividualAnimationForComparison({
+      isComparisonFrame: true,
+      comparisonPlaybackSession: false,
+      animationMode: "individual",
+    }),
+    false
+  );
+  assert.equal(
+    shouldStopIndividualAnimationForComparison({
+      isComparisonFrame: true,
+      comparisonPlaybackSession: false,
+      isComparisonPlaying: true,
+      animationMode: "individual",
+    }),
+    true
+  );
+  assert.equal(
+    shouldStopIndividualAnimationForComparison({
+      isComparisonFrame: false,
+      comparisonPlaybackSession: true,
+      animationMode: "individual",
+    }),
+    false
+  );
+});
+
+test("keeps independent playback isolated across six visible frames", () => {
+  const comparisonFrameIds = new Set([2, 4, 6]);
+  const shouldStopByFrame = Array.from({ length: 6 }, (_, index) =>
+    shouldStopIndividualAnimationForComparison({
+      isComparisonFrame: comparisonFrameIds.has(index + 1),
+      comparisonPlaybackSession: true,
+      animationMode: "individual",
+    })
+  );
+
+  assert.deepEqual(shouldStopByFrame, [false, true, false, true, false, true]);
+});
+
+test("commits only current individual starts that do not conflict with global playback", () => {
+  assert.equal(
+    canCommitIndividualAnimationStart({
+      isRequestCurrent: true,
+      isMounted: true,
+    }),
+    true
+  );
+  assert.equal(
+    canCommitIndividualAnimationStart({
+      isRequestCurrent: false,
+      isMounted: true,
+    }),
+    false
+  );
+  assert.equal(
+    canCommitIndividualAnimationStart({
+      isRequestCurrent: true,
+      isMounted: true,
+      isAllPlaying: true,
+    }),
+    false
+  );
+  assert.equal(
+    canCommitIndividualAnimationStart({
+      isRequestCurrent: true,
+      isMounted: true,
+      isComparisonFrame: true,
+      comparisonPlaybackSession: true,
+    }),
+    false
+  );
+  assert.equal(
+    canCommitIndividualAnimationStart({
+      isRequestCurrent: true,
+      isMounted: true,
+      isComparisonFrame: false,
+      isComparisonPlaying: true,
+    }),
+    true
+  );
+});
+
 test("maps a reference valid time to the exact forecast step of another run", () => {
   assert.equal(
     getComparisonFrameForecastTime({
@@ -429,7 +631,7 @@ test("maps a reference valid time to the exact forecast step of another run", ()
   );
 });
 
-test("uses the reference cadence but skips steps without an exact common time", () => {
+test("uses the reference cadence without requiring an exact common valid time", () => {
   assert.equal(
     getNextComparisonForecastTime({
       frames: comparisonFramesWithDifferentRuns,
@@ -442,7 +644,7 @@ test("uses the reference cadence but skips steps without an exact common time", 
       },
       currentForecastTime: "000",
     }),
-    "006"
+    "003"
   );
 });
 
@@ -485,6 +687,104 @@ test("advances through consecutive common targets when runs have different offse
 
   assert.equal(firstNext, "006");
   assert.equal(secondNext, "009");
+});
+
+test("aligns compared frames to the reference forecast step when synchronization is enabled", () => {
+  const frames = [
+    {
+      ...comparisonFramesWithDifferentRuns[0],
+      forecastTime: "003",
+    },
+    {
+      ...comparisonFramesWithDifferentRuns[1],
+      init: "2026-12-08 12z",
+      forecastTime: "039",
+    },
+  ];
+  const comparisonState = {
+    active: true,
+    frameIds: [1, 2],
+    anchorFrameId: 1,
+  };
+  const offsetModels = [
+    comparisonModels[0],
+    { ...comparisonModels[1], periodHours: 3 },
+  ];
+
+  const nextFrames = synchronizeComparisonFrames({
+    frames: frames.map((frame) => ({
+      ...frame,
+      forecastTime: frame.id === 2 ? "000" : frame.forecastTime,
+      isPlaying: true,
+    })),
+    models: offsetModels,
+    comparison: comparisonState,
+    quantityFrames: 2,
+    syncWithReference: true,
+  });
+
+  assert.equal(nextFrames[0].forecastTime, "003");
+  assert.equal(nextFrames[1].forecastTime, "003");
+  assert.equal(nextFrames[1].isPlaying, true);
+});
+
+test("aligns every compared frame before any animation starts", () => {
+  const frames = [
+    { ...comparisonFramesWithDifferentRuns[0], forecastTime: "006" },
+    { ...comparisonFramesWithDifferentRuns[1], forecastTime: "000" },
+    {
+      id: 3,
+      model: "OTHER",
+      product: "t_2m",
+      region: "ams",
+      init: "2026-12-11 00z",
+      forecastTime: "012",
+    },
+  ];
+  const nextFrames = synchronizeComparisonFrames({
+    frames,
+    models: comparisonModels,
+    comparison: {
+      active: true,
+      frameIds: [1, 2, 3],
+      anchorFrameId: 1,
+    },
+    quantityFrames: 3,
+    syncWithReference: true,
+  });
+
+  assert.deepEqual(
+    nextFrames.map((frame) => frame.forecastTime),
+    ["006", "006", "006"]
+  );
+});
+
+test("uses the next available forecast step when a model has a different cadence", () => {
+  assert.equal(
+    getComparisonFrameForecastTimeByReference({
+      frame: comparisonFramesWithDifferentRuns[1],
+      model: comparisonModels[1],
+      referenceForecastTime: "003",
+    }),
+    "006"
+  );
+});
+
+test("does not alter compared frames when reference synchronization is disabled", () => {
+  const frames = [
+    { ...comparisonFramesWithDifferentRuns[0], forecastTime: "003" },
+    { ...comparisonFramesWithDifferentRuns[1], forecastTime: "000" },
+  ];
+
+  const nextFrames = synchronizeComparisonFrames({
+    frames,
+    models: comparisonModels,
+    comparison: { active: true, frameIds: [1, 2], anchorFrameId: 1 },
+    quantityFrames: 2,
+    syncWithReference: false,
+  });
+
+  assert.strictEqual(nextFrames, frames);
 });
 
 test("toggles reference synchronization without discarding comparison frames", () => {

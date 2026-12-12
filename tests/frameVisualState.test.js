@@ -18,7 +18,7 @@ const frameImageSource = fs.readFileSync(
   "utf8"
 );
 const frameTopSource = fs.readFileSync(
-  new URL("../src/components/FrameTop.jsx", import.meta.url),
+  new URL("../src/components/FrameTopIsolated.jsx", import.meta.url),
   "utf8"
 );
 const topBarSource = fs.readFileSync(
@@ -98,7 +98,7 @@ test("explains the reference synchronization option in the comparison menu", () 
   assert.match(topBarSource, /Sincronizar pelo quadro de referência/);
   assert.match(
     topBarSource,
-    /Usa o horário e o intervalo da referência\s+para atualizar\s+todos os quadros no mesmo horário válido\./
+    /Durante a animação, usa o horário e o intervalo da referência\s+para avançar\s+todos os quadros\. Cada modelo mantém sua própria rodada\./
   );
   assert.match(topBarSource, /role="switch"/);
   assert.match(topBarSource, /aria-checked=\{comparisonSyncWithReference\}/);
@@ -115,16 +115,34 @@ test("explains the reference synchronization option in the comparison menu", () 
   assert.match(configContextSource, /comparisonSyncWithReference: true/);
 });
 
+test("passes the synchronization mode to comparison playback validation", () => {
+  assert.match(
+    topBarSource,
+    /syncWithReference:\s*comparisonSyncWithReference/
+  );
+  assert.match(
+    topBarSource,
+    /Cada quadro usa seu próprio horário e intervalo, sem exigir o mesmo horário válido\./
+  );
+});
+
+test("realigns compared frames when reference synchronization is enabled", () => {
+  assert.match(topBarSource, /synchronizeComparisonFrames/);
+  assert.match(topBarSource, /updateLocalFrames\(synchronizedFrames/);
+  assert.match(
+    topBarSource,
+    /if \(\s*!isComparisonPlaying,?\s*\|\|\s*!comparisonSyncWithReference/
+  );
+});
+
 test("keeps an active comparison session when removing one compared frame", () => {
   const removeComparisonSource = topBarSource.slice(
     topBarSource.indexOf("const handleRemoveComparison"),
     topBarSource.indexOf("const handleExitComparison")
   );
 
-  assert.match(
-    removeComparisonSource,
-    /comparisonPlaybackSession:\s*Boolean\(result\.comparison\?\.active\)/
-  );
+  assert.match(removeComparisonSource, /stopComparisonPlayback\(\)/);
+  assert.match(removeComparisonSource, /comparison: result\.comparison/);
 });
 
 test("uses a check action to select the comparison reference and no remove action on it", () => {
@@ -164,7 +182,7 @@ test("uses model schedules when activating comparison on a visible frame", () =>
   assert.match(frameComponentSource, /frameModel: model/);
   assert.match(
     frameComponentSource,
-    /comparisonPlaybackSession:\s*Boolean\(result\.comparison\?\.active\)/
+    /stopComparisonPlayback\(\)/
   );
 });
 
@@ -188,22 +206,105 @@ test("updates the comparison target from the reference frame time change", () =>
 });
 
 test("does not recreate animation intervals on every frame update", () => {
-  assert.match(frameTopSource, /const comparisonAnimationStartedRef = useRef\(false\)/);
-  assert.match(frameTopSource, /const allAnimationStartedRef = useRef\(false\)/);
-  assert.match(frameTopSource, /alreadyStarted: comparisonAnimationStartedRef\.current/);
+  assert.match(frameTopSource, /const animationIntervalRef = useRef\(null\)/);
+  assert.match(frameTopSource, /const animationSessionRef = useRef\(0\)/);
+  assert.match(frameTopSource, /isPlaybackTokenCurrent/);
+  assert.match(frameTopSource, /framePlayback\.requestId/);
+  assert.match(
+    frameTopSource,
+    /framePlaybackToken\.status !== PLAYBACK_STATUS\.PLAYING/
+  );
+  assert.doesNotMatch(frameTopSource, /setIsPlaying/);
+});
+
+test("invalidates a pending individual start when its animation is stopped", () => {
+  const stopAnimationSource = frameTopSource.slice(
+    frameTopSource.indexOf("const invalidateLocalAnimation"),
+    frameTopSource.indexOf("const handleDecreaseTime")
+  );
+  const startTimerSource = frameTopSource.slice(
+    frameTopSource.indexOf("const startTimer"),
+    frameTopSource.indexOf("useEffect(() => {", frameTopSource.indexOf("const startTimer"))
+  );
+
+  assert.match(stopAnimationSource, /preloadRequestRef\.current \+= 1/);
+  assert.match(startTimerSource, /requestIndividualPlayback\(frame\.id\)/);
+  assert.match(startTimerSource, /commitIndividualPlayback/);
+  assert.match(startTimerSource, /request\.requestId/);
+});
+
+test("lets individual playback coexist across frames without sharing a start token", () => {
+  assert.match(frameTopSource, /const animationSessionRef = useRef\(0\)/);
+  assert.match(frameTopSource, /const preloadRequestRef = useRef\(0\)/);
+  assert.match(frameTopSource, /requestIndividualPlayback/);
+  assert.match(frameTopSource, /getFramePlayback\(playbackStateRef\.current/);
+  assert.match(frameTopSource, /frame\.id/);
+});
+
+test("keeps non-compared individual controls from ending comparison playback", () => {
+  assert.match(frameTopSource, /if \(!request\.accepted\)/);
+  assert.match(frameTopSource, /const pauseOwnedPlayback/);
+  assert.match(frameTopSource, /if \(ownsComparisonPlayback\)/);
+  assert.match(frameTopSource, /pauseComparisonPlayback\(\)/);
+  assert.match(frameTopSource, /pauseIndividualPlayback\(frame\.id\)/);
+});
+
+test("routes an individual pause to the owner of the active shared mode", () => {
+  const pauseTimerSource = frameTopSource.slice(
+    frameTopSource.indexOf("const pauseOwnedPlayback"),
+    frameTopSource.indexOf("const handleDecreaseTime")
+  );
+
+  assert.match(pauseTimerSource, /if \(ownsAllPlayback\)/);
+  assert.match(pauseTimerSource, /pauseAllPlayback\(\)/);
+  assert.match(pauseTimerSource, /if \(ownsComparisonPlayback\)/);
+  assert.match(pauseTimerSource, /pauseComparisonPlayback\(\)/);
 });
 
 test("keeps individual playback isolated from comparison playback state", () => {
-  assert.match(frameTopSource, /const animationModeRef = useRef\(null\)/);
-  assert.match(frameTopSource, /animationModeRef\.current = animationMode/);
-  assert.match(frameTopSource, /animationMode: animationModeRef\.current/);
-  assert.match(frameTopSource, /startAnimation\("individual"/);
+  assert.match(frameTopSource, /const framePlayback = getFramePlayback/);
+  assert.match(frameTopSource, /framePlayback\.mode === "comparison"/);
+  assert.match(frameTopSource, /framePlayback\.mode === "all"/);
+  assert.match(frameTopSource, /PLAYBACK_STATUS\.PLAYING/);
+});
+
+test("does not preload comparison playback for independent frames", () => {
+  assert.match(frameTopSource, /const sharedMode =/);
+  assert.match(frameTopSource, /framePlayback\.mode === "comparison"/);
+  assert.match(frameTopSource, /framePlayback\.mode === "all"/);
+  assert.match(frameTopSource, /!sharedMode/);
+});
+
+test("pauses only compared frames when comparison playback is paused", () => {
+  assert.match(configContextSource, /const pauseComparisonTimer = \(\) => pauseComparisonPlayback\(\)/);
+  assert.match(configContextSource, /pauseComparisonPlayback as pauseComparisonPlaybackState/);
 });
 
 test("synchronizes frame playback only when the mode or forecast actually changed", () => {
-  assert.match(frameTopSource, /getAnimationFrameState/);
+  assert.match(frameTopSource, /getFramePlayback/);
+  assert.match(frameTopSource, /updateFrameState/);
   assert.doesNotMatch(frameTopSource, /if \(timer > 0 \|\| isPlaying/);
   assert.match(frameTopSource, /frame\.forecastTime/);
+});
+
+test("stops the current animation before manual time navigation", () => {
+  const decreaseSource = frameTopSource.slice(
+    frameTopSource.indexOf("const handleDecreaseTime"),
+    frameTopSource.indexOf("const pauseTimer")
+  );
+  assert.match(decreaseSource, /pauseOwnedPlayback\(\)/);
+  assert.ok(
+    decreaseSource.indexOf("pauseOwnedPlayback()") <
+      decreaseSource.indexOf("setManualForecastTime(hours[currentIndex - 1])")
+  );
+  assert.match(
+    decreaseSource,
+    /setManualForecastTime\(hours\[currentIndex - 1\]\)/
+  );
+  assert.match(
+    frameTopSource,
+    /onChangeTime=\{\(time\) => \{[\s\S]*?pauseOwnedPlayback\(\);/
+  );
 });
 
 test("shows comparison row actions on desktop hover and keeps them visible on mobile", () => {
@@ -226,10 +327,8 @@ test("keeps a newly included compatible frame when its selected hour differs", (
     topBarSource.indexOf("const handleRemoveComparison")
   );
 
-  assert.match(
-    includeVisibleSource,
-    /comparisonPlaybackSession:\s*Boolean\(result\.comparison\?\.active\)/
-  );
+  assert.match(includeVisibleSource, /stopComparisonPlayback\(\)/);
+  assert.match(includeVisibleSource, /comparison: result\.comparison/);
 });
 
 test("passes the comparison alignment offsets to the image download action", () => {
@@ -345,17 +444,34 @@ test("uses a white right arrow for play and black arrows for pause", () => {
 });
 
 test("starts and resumes comparison from the selected forecast time", () => {
-  const comparisonPlaybackEffect = frameTopSource.slice(
-    frameTopSource.indexOf("const comparisonFrameIds ="),
-    frameTopSource.indexOf("// Capturar eventos")
-  );
-
   assert.match(
-    comparisonPlaybackEffect,
-    /startAnimation\("comparison"\);/
+    frameTopSource,
+    /framePlaybackToken\.status !== PLAYBACK_STATUS\.PLAYING/
   );
-  assert.doesNotMatch(
-    comparisonPlaybackEffect,
-    /startAnimation\(true\);/
+  assert.match(frameTopSource, /setForecastTime\(\(currentTime\) =>/);
+  assert.doesNotMatch(frameTopSource, /setForecastTime\(periodStart\)/);
+});
+
+test("synchronizes compared frames before individual playback starts", () => {
+  assert.match(frameTopSource, /synchronizeComparisonFrames/);
+  const startTimerSource = frameTopSource.slice(
+    frameTopSource.indexOf("const startTimer"),
+    frameTopSource.indexOf("useEffect(() => {", frameTopSource.indexOf("const startTimer"))
+  );
+  assert.match(startTimerSource, /requestIndividualPlayback\(frame\.id\)/);
+  assert.match(startTimerSource, /preloadImages\(\)/);
+  assert.doesNotMatch(startTimerSource, /synchronizeComparisonFrames/);
+});
+
+test("synchronizes the comparison before enabling shared playback", () => {
+  assert.match(configContextSource, /synchronizeComparisonFrames/);
+  const startComparisonSource = configContextSource.slice(
+    configContextSource.indexOf("const startComparisonTimer"),
+    configContextSource.indexOf("const pauseComparisonTimer")
+  );
+  assert.match(startComparisonSource, /synchronizeComparisonFrames/);
+  assert.ok(
+    startComparisonSource.indexOf("synchronizeComparisonFrames") <
+      startComparisonSource.indexOf("startComparisonPlayback(frameIds)")
   );
 });
